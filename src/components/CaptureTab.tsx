@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Mic,
   MicOff,
@@ -18,6 +18,14 @@ import { checkSafety } from '../lib/safety';
 import { calculateRecordHash } from '../lib/chain';
 import { saveRecord, getNextPreviousHash, getAllRecords } from '../lib/db';
 import { formatTimeHHMM, buildFHIRMedicationAdministration } from '../lib/fhir';
+import {
+  preloadWhisper,
+  unsubscribeWhisperProgress,
+  startRecording,
+  stopAndTranscribe,
+  cancelRecording,
+  isWhisperReady,
+} from '../lib/whisperStt';
 import { DraftClinicalNoteCard } from './DraftClinicalNoteCard';
 
 const EXAMPLE_NOTES = [
@@ -61,8 +69,10 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
 }) => {
   const [inputText, setInputText] = useState('');
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [whisperProgress, setWhisperProgress] = useState<number | null>(null);
+  const [whisperReady, setWhisperReady] = useState(() => isWhisperReady());
   const [speechError, setSpeechError] = useState<string | null>(null);
-  const [isSpeechSupported, setIsSpeechSupported] = useState(true);
 
   // In-Browser Edge AI NER Model status
   const [nerStatus, setNerStatus] = useState<NERModelStatus>('idle');
@@ -89,10 +99,7 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
   const [isSealing, setIsSealing] = useState(false);
   const [sealedSuccess, setSealedSuccess] = useState<ConfirmedRecord | null>(null);
 
-  // Web Speech recognition reference
-  const recognitionRef = useRef<any>(null);
-
-  // Initialize In-Browser Transformers.js model and subscribe to cache events
+  // Initialize In-Browser NER status subscription
   useEffect(() => {
     const unsub = subscribeNERStatus((status, progress, message) => {
       setNerStatus(status);
@@ -107,93 +114,90 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
     return () => unsub();
   }, []);
 
-  // Check speech recognition support
+  // Quietly preload and cache offline Whisper ONNX model on mount
   useEffect(() => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const handleProgress = (pct: number) => {
+      if (pct >= 100) {
+        setWhisperProgress(null);
+        setWhisperReady(true);
+      } else {
+        setWhisperReady(false);
+        setWhisperProgress(pct);
+      }
+    };
 
-    if (!SpeechRecognition) {
-      setIsSpeechSupported(false);
-      setSpeechError("Voice isn't available right now, type your note instead");
-      return;
-    }
-
-    try {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = 'en-US';
-
-      recognition.onstart = () => {
-        setIsListening(true);
-        setSpeechError(null);
-      };
-
-      recognition.onresult = (event: any) => {
-        let currentTranscript = '';
-        for (let i = 0; i < event.results.length; i++) {
-          currentTranscript += event.results[i][0].transcript;
-        }
-        setInputText(currentTranscript);
-      };
-
-      recognition.onerror = (event: any) => {
-        console.warn('Speech recognition error:', event.error);
-        setIsListening(false);
-        if (
-          event.error === 'network' ||
-          event.error === 'not-allowed' ||
-          event.error === 'service-not-allowed'
-        ) {
-          setSpeechError("Voice isn't available right now, type your note instead");
-        } else if (event.error !== 'no-speech') {
-          setSpeechError(`Voice notice: ${event.error}. You can type your note instead.`);
-        }
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-      };
-
-      recognitionRef.current = recognition;
-    } catch (err) {
-      console.warn('Speech recognition initialization error:', err);
-      setIsSpeechSupported(false);
-      setSpeechError("Voice isn't available right now, type your note instead");
-    }
+    preloadWhisper(handleProgress)
+      .then(() => {
+        setWhisperProgress(null);
+        setWhisperReady(true);
+      })
+      .catch((err) => {
+        console.warn('Whisper background preload note:', err);
+        setWhisperProgress(null);
+      });
 
     return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {
-          // ignore
-        }
-      }
+      unsubscribeWhisperProgress(handleProgress);
+      cancelRecording();
     };
   }, []);
 
-  const toggleListening = () => {
-    if (!recognitionRef.current) {
-      setSpeechError("Voice isn't available right now, type your note instead");
-      return;
-    }
+  const toggleListening = async () => {
+    if (isTranscribing) return;
 
-    if (isListening) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // ignore
+    if (!isListening) {
+      // Trigger preload quietly if download hasn't finished yet
+      if (!whisperReady) {
+        preloadWhisper((pct) => {
+          if (pct >= 100) {
+            setWhisperProgress(null);
+            setWhisperReady(true);
+          } else {
+            setWhisperProgress(pct);
+          }
+        }).catch(() => undefined);
       }
-      setIsListening(false);
-    } else {
+
       setSpeechError(null);
       try {
-        recognitionRef.current.start();
+        await startRecording();
+        setIsListening(true);
       } catch (err) {
-        console.warn('Start voice error:', err);
-        setSpeechError("Voice isn't available right now, type your note instead");
+        console.warn('Start microphone error:', err);
         setIsListening(false);
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : "Voice isn't available right now, type your note instead";
+        setSpeechError(message);
+      }
+    } else {
+      setIsListening(false);
+      setIsTranscribing(true);
+      setSpeechError(null);
+
+      try {
+        const { text, latencyMs, durationSec } = await stopAndTranscribe();
+        console.info('[F2R Whisper STT]', {
+          latencyMs,
+          durationSec,
+          transcript: text,
+        });
+
+        if (text) {
+          setInputText(text);
+        } else {
+          setSpeechError('No audio detected — check microphone input');
+        }
+      } catch (err) {
+        console.warn('Whisper transcription error:', err);
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : "Voice isn't available right now, type your note instead";
+        setSpeechError(message);
+      } finally {
+        setIsTranscribing(false);
       }
     }
   };
@@ -203,12 +207,8 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
     const text = (textToProcess !== undefined ? textToProcess : inputText).trim();
     if (!text) return;
 
-    if (isListening && recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // ignore
-      }
+    if (isListening) {
+      cancelRecording();
       setIsListening(false);
     }
 
@@ -375,13 +375,12 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-sm flex-shrink-0 ${
-                nerStatus === 'ready'
-                  ? 'bg-teal-600'
-                  : nerStatus === 'loading'
+              className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-sm flex-shrink-0 ${nerStatus === 'ready'
+                ? 'bg-teal-600'
+                : nerStatus === 'loading'
                   ? 'bg-amber-500 animate-spin'
                   : 'bg-slate-700'
-              }`}
+                }`}
             >
               <Cpu className="w-5 h-5" />
             </div>
@@ -507,12 +506,20 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
               <button
                 id="mic-button"
                 onClick={toggleListening}
-                aria-label={isListening ? 'Stop recording voice note' : 'Start recording voice note'}
-                className={`relative w-20 h-20 sm:w-22 sm:h-22 rounded-full flex flex-col items-center justify-center transition-all shadow-lg active:scale-95 ${
+                disabled={isTranscribing}
+                aria-label={
                   isListening
-                    ? 'bg-rose-600 text-white shadow-rose-600/30 ring-4 ring-rose-200'
-                    : 'bg-gradient-to-tr from-teal-700 to-teal-500 text-white hover:from-teal-800 hover:to-teal-600 shadow-teal-700/25'
-                }`}
+                    ? 'Stop recording voice note'
+                    : isTranscribing
+                    ? 'Transcribing voice note locally'
+                    : 'Start recording voice note'
+                }
+                className={`relative w-20 h-20 sm:w-22 sm:h-22 rounded-full flex flex-col items-center justify-center transition-all shadow-lg active:scale-95 ${isListening
+                  ? 'bg-rose-600 text-white shadow-rose-600/30 ring-4 ring-rose-200'
+                  : isTranscribing
+                  ? 'bg-teal-700 text-white shadow-teal-700/25 opacity-80 cursor-wait'
+                  : 'bg-gradient-to-tr from-teal-700 to-teal-500 text-white hover:from-teal-800 hover:to-teal-600 shadow-teal-700/25'
+                  }`}
               >
                 {isListening ? (
                   <MicOff className="w-8 h-8 sm:w-9 sm:h-9 animate-bounce" />
@@ -521,16 +528,18 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
                 )}
               </button>
             </div>
-            <span className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+            <span className="text-xs font-semibold text-slate-600 flex items-center gap-1.5 text-center">
               {isListening ? (
                 <>
                   <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
-                  <span className="text-rose-600 font-bold">Listening on-scene...</span>
+                  <span className="text-rose-600 font-bold">Listening... Tap to stop</span>
                 </>
-              ) : isSpeechSupported ? (
-                'Tap to Speak'
+              ) : isTranscribing ? (
+                'Transcribing locally...'
+              ) : whisperProgress !== null && !whisperReady ? (
+                `Preparing offline voice model (${whisperProgress}%)...`
               ) : (
-                'Voice Unavailable'
+                'Tap to Speak'
               )}
             </span>
           </div>
@@ -579,11 +588,10 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
                 id="btn-process-note"
                 onClick={() => handleProcessNote()}
                 disabled={!inputText.trim() || isProcessingAI}
-                className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all shadow-sm w-full sm:w-auto min-h-[44px] ${
-                  inputText.trim() && !isProcessingAI
-                    ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-teal-600/20 active:scale-95'
-                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                }`}
+                className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all shadow-sm w-full sm:w-auto min-h-[44px] ${inputText.trim() && !isProcessingAI
+                  ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-teal-600/20 active:scale-95'
+                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
               >
                 <span>{isProcessingAI ? 'Extracting Clinical Data...' : 'Process Note'}</span>
                 <ArrowRight className="w-4 h-4" />
