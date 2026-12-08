@@ -1,4 +1,4 @@
-export type MedUnit = 'mg' | 'mcg' | 'ml' | 'g' | 'L/min' | 'N/A';
+export type MedUnit = 'mg' | 'mcg' | 'ml' | 'g' | 'L/min' | 'J' | 'N/A';
 
 export type MedRoute =
   | 'IV'
@@ -63,7 +63,7 @@ export interface NERToken {
 }
 
 export interface ExtractedNERResult extends ExtractedRecord {
-  engine: 'transformers-quantized' | 'clinical-rule-hybrid';
+  engine: 'onnx' | 'fallback' | 'transformers-quantized' | 'clinical-rule-hybrid';
   modelName: string;
   latencyMs: number;
   confidence: {

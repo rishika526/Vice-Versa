@@ -21,7 +21,7 @@ function excludeOversizedOrtWasm(): Plugin {
             ? Buffer.byteLength(item.source, 'utf8')
             : item.source.byteLength;
 
-        if (/ort-wasm.*\.wasm$/i.test(fileName) || byteSize >= CLOUDFLARE_MAX_ASSET_BYTES) {
+        if (/ort-wasm.*\.wasm$/i.test(fileName) || /\.onnx$/i.test(fileName) || byteSize >= CLOUDFLARE_MAX_ASSET_BYTES) {
           delete bundle[fileName];
         }
       }
@@ -61,7 +61,7 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
-        globIgnores: ['**/ort-wasm*.wasm'],
+        globIgnores: ['**/ort-wasm*.wasm', '**/*.onnx'],
         runtimeCaching: [
           {
             urlPattern:

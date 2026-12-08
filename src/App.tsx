@@ -20,6 +20,7 @@ import {
 } from './lib/db';
 import { subscribeToHospitalFeed } from './lib/hospitalFeed';
 import { buildFHIRMedicationAdministration, exportFHIRJson, formatRunSheetSummary } from './lib/fhir';
+import { initNERPipeline } from './lib/ner';
 
 export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('paramedic');
@@ -66,6 +67,11 @@ export function App() {
   useEffect(() => {
     loadRecords();
   }, [loadRecords]);
+
+  // Quietly preload GLiNER ONNX Web Worker on app startup without blocking user interaction
+  useEffect(() => {
+    void initNERPipeline();
+  }, []);
 
   // Subscribe to real-time hospital feed for live telemetry (cross-tab broadcasts)
   useEffect(() => {

@@ -1,12 +1,12 @@
 import type { ExtractedRecord, MedReason, MedRoute, MedUnit } from './types';
 
 // Lexicon dictionaries
-interface DrugLexiconEntry {
+export interface DrugLexiconEntry {
   canonical: string;
   aliases: string[];
 }
 
-const DRUG_LEXICON: DrugLexiconEntry[] = [
+export const DRUG_LEXICON: DrugLexiconEntry[] = [
   { canonical: 'Midazolam', aliases: ['midazolam', 'versed'] },
   { canonical: 'Epinephrine', aliases: ['epinephrine', 'adrenaline', 'epi'] },
   { canonical: 'Morphine', aliases: ['morphine', 'morphine sulfate'] },
@@ -101,9 +101,142 @@ const SPOKEN_NUMBERS: Record<string, number> = {
   'two point five': 2.5,
 };
 
+export function normalizeDrugName(text: string): string | null {
+  const lower = text.toLowerCase();
+  for (const entry of DRUG_LEXICON) {
+    for (const alias of entry.aliases) {
+      const regex = new RegExp(`\\b${alias.replace(/\s+/g, '\\s+')}\\b`, 'i');
+      if (regex.test(lower)) {
+        return entry.canonical;
+      }
+    }
+  }
+  return null;
+}
+
+export function normalizeProcedureName(text: string): string | null {
+  const lower = text.toLowerCase();
+  for (const entry of PROCEDURE_LEXICON) {
+    for (const alias of entry.aliases) {
+      const regex = new RegExp(`\\b${alias.replace(/\s+/g, '\\s+')}\\b`, 'i');
+      if (regex.test(lower)) {
+        return entry.canonical;
+      }
+    }
+  }
+  return null;
+}
+
+export function normalizeRouteSpan(text: string): MedRoute | null {
+  const lower = text.toLowerCase();
+  for (const rule of ROUTE_RULES) {
+    if (rule.regex.test(lower)) {
+      return rule.route;
+    }
+  }
+  return null;
+}
+
+export function normalizeReasonSpan(text: string): MedReason | null {
+  const lower = text.toLowerCase();
+  for (const rule of REASON_RULES) {
+    if (rule.regex.test(lower)) {
+      return rule.reason;
+    }
+  }
+  return null;
+}
+
+export function normalizeDoseUnitSpan(rawSpan: string): { dose: number | null; unit: MedUnit | null } {
+  const unitPatterns = [
+    { canonical: 'mcg' as MedUnit, regex: /\b(micrograms?|mcgs?|ug)\b/i },
+    { canonical: 'mg' as MedUnit, regex: /\b(milligrams?|mgs?|mg)\b/i },
+    { canonical: 'ml' as MedUnit, regex: /\b(milliliters?|millilitres?|mls?|ml|ccs?|cc)\b/i },
+    { canonical: 'L/min' as MedUnit, regex: /\b(l\/min|lpm|liters?\s*per\s*minute|litres?\s*per\s*minute)\b/i },
+    { canonical: 'J' as MedUnit, regex: /\b(joules?|j)\b/i },
+    { canonical: 'g' as MedUnit, regex: /\b(grams?|g)\b/i },
+  ];
+
+  const normalizedSearch = rawSpan
+    .toLowerCase()
+    .replace(/\bzero\s*point\s*five\b/gi, '0.5')
+    .replace(/\bpoint\s*five\b/gi, '0.5')
+    .replace(/\bone\s*point\s*five\b/gi, '1.5')
+    .replace(/\btwo\s*point\s*five\b/gi, '2.5')
+    .replace(/\bhalf\b/gi, '0.5');
+
+  const doseWithUnitRegex =
+    /\b(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*(milligrams?|mgs?|mg|micrograms?|mcgs?|ug|milliliters?|millilitres?|mls?|ml|ccs?|cc|grams?|g|l\/min|lpm|liters?\s*per\s*minute|litres?\s*per\s*minute|joules?|j)\b/i;
+  const matchA = normalizedSearch.match(doseWithUnitRegex);
+
+  let dose: number | null = null;
+  let unit: MedUnit | null = null;
+
+  if (matchA) {
+    const rawNum = matchA[1].toLowerCase();
+    if (SPOKEN_NUMBERS[rawNum] !== undefined) {
+      dose = SPOKEN_NUMBERS[rawNum];
+    } else {
+      const parsed = parseFloat(rawNum);
+      if (!isNaN(parsed)) dose = parsed;
+    }
+
+    const rawUnit = matchA[2].toLowerCase();
+    for (const u of unitPatterns) {
+      if (u.regex.test(rawUnit)) {
+        unit = u.canonical;
+        break;
+      }
+    }
+    return { dose, unit };
+  }
+
+  for (const u of unitPatterns) {
+    // Avoid matching standalone letter 'j' unless paired with digits or spelled out 'joule'
+    if (u.canonical === 'J' && !/\bjoules?\b/i.test(normalizedSearch)) continue;
+    if (u.regex.test(normalizedSearch)) {
+      unit = u.canonical;
+      break;
+    }
+  }
+
+  const standaloneNum = normalizedSearch.match(
+    /\b(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b/i
+  );
+  if (standaloneNum) {
+    const rawNum = standaloneNum[1].toLowerCase();
+    if (SPOKEN_NUMBERS[rawNum] !== undefined) {
+      dose = SPOKEN_NUMBERS[rawNum];
+    } else {
+      const parsed = parseFloat(rawNum);
+      if (!isNaN(parsed)) dose = parsed;
+    }
+  }
+
+  return { dose, unit };
+}
+
+export function inferProcedureReason(procedureName: string | null): MedReason | null {
+  if (!procedureName) return null;
+  const procLower = procedureName.toLowerCase();
+  if (procLower.includes('cpr') || procLower.includes('defib') || procLower.includes('pacing')) {
+    return 'cardiac arrest';
+  }
+  if (procLower.includes('tourniquet') || procLower.includes('bleeding') || procLower.includes('splint')) {
+    return 'trauma / bleeding';
+  }
+  if (procLower.includes('oxygen') || procLower.includes('bvm') || procLower.includes('intubation') || procLower.includes('airway')) {
+    return 'breathing difficulty';
+  }
+  if (procLower.includes('12-lead')) {
+    return 'chest pain';
+  }
+  return null;
+}
+
 /**
  * Extracts structured medication fields from plain text note.
- * Pure typescript, local rule-based extractor.
+ * Pure typescript, local rule-based extractor (also serves as instant offline fallback).
  */
 export function extractNote(text: string, referenceTime: Date = new Date()): ExtractedRecord {
   const normalized = text.trim();
@@ -160,96 +293,33 @@ export function extractNote(text: string, referenceTime: Date = new Date()): Ext
   }
 
   // 2. Extract Drug
-  let drug: string | null = null;
-  for (const entry of DRUG_LEXICON) {
-    for (const alias of entry.aliases) {
-      const regex = new RegExp(`\\b${alias.replace(/\s+/g, '\\s+')}\\b`, 'i');
-      if (regex.test(lower)) {
-        drug = entry.canonical;
-        break;
-      }
-    }
-    if (drug) break;
-  }
+  const drug = normalizeDrugName(lower);
 
   // 3. Extract Route
-  let route: MedRoute | null = null;
-  for (const rule of ROUTE_RULES) {
-    if (rule.regex.test(lower)) {
-      route = rule.route;
-      break;
-    }
-  }
+  const route = normalizeRouteSpan(lower);
 
   // 4. Extract Reason
-  let reason: MedReason | null = null;
-  for (const rule of REASON_RULES) {
-    if (rule.regex.test(lower)) {
-      reason = rule.reason;
-      break;
-    }
-  }
+  let reason = normalizeReasonSpan(lower);
 
   // 5. Extract Dose and Unit
   let dose: number | null = null;
   let unit: MedUnit | null = null;
 
-  // Unit regex with normalisation:
-  // mg: milligrams, milligram, mgs, mg
-  // mcg: micrograms, microgram, mcgs, mcg, ug
-  // ml: milliliters, millilitres, milliliter, millilitre, mls, ml, cc, ccs
-  // g: grams, gram, g
-  const unitPatterns = [
-    { canonical: 'mcg' as MedUnit, regex: /\b(micrograms?|mcgs?|ug)\b/i },
-    { canonical: 'mg' as MedUnit, regex: /\b(milligrams?|mgs?|mg)\b/i },
-    { canonical: 'ml' as MedUnit, regex: /\b(milliliters?|millilitres?|mls?|ml|ccs?|cc)\b/i },
-    { canonical: 'L/min' as MedUnit, regex: /\b(l\/min|lpm|liters?\s*per\s*minute|litres?\s*per\s*minute)\b/i },
-    { canonical: 'g' as MedUnit, regex: /\b(grams?|g)\b/i },
-  ];
-
-  // Pattern A: Number followed by unit e.g. "two milligrams", "0.5 milligrams", "500 mcg", "10 ml", "point five mg"
-  // First, normalize spoken multi-word phrases like "point five" or "zero point five"
-  let doseSearchText = textForDose
+  const doseSearchText = textForDose
     .replace(/\bzero\s*point\s*five\b/gi, '0.5')
     .replace(/\bpoint\s*five\b/gi, '0.5')
     .replace(/\bone\s*point\s*five\b/gi, '1.5')
     .replace(/\btwo\s*point\s*five\b/gi, '2.5')
     .replace(/\bhalf\b/gi, '0.5');
 
-  // Match: (<number or word>) + optional spaces + (<unit words>)
-  const doseWithUnitRegex = /\b(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*(milligrams?|mgs?|mg|micrograms?|mcgs?|ug|milliliters?|millilitres?|mls?|ml|ccs?|cc|grams?|g|l\/min|lpm|liters?\s*per\s*minute|litres?\s*per\s*minute)\b/i;
-  const matchA = doseSearchText.match(doseWithUnitRegex);
-
-  if (matchA) {
-    const rawNum = matchA[1].toLowerCase();
-    if (SPOKEN_NUMBERS[rawNum] !== undefined) {
-      dose = SPOKEN_NUMBERS[rawNum];
-    } else {
-      const parsed = parseFloat(rawNum);
-      if (!isNaN(parsed)) {
-        dose = parsed;
-      }
-    }
-
-    const rawUnit = matchA[2].toLowerCase();
-    for (const u of unitPatterns) {
-      if (u.regex.test(rawUnit)) {
-        unit = u.canonical;
-        break;
-      }
-    }
+  const parsedWithUnit = normalizeDoseUnitSpan(doseSearchText);
+  if (parsedWithUnit.unit) {
+    dose = parsedWithUnit.dose;
+    unit = parsedWithUnit.unit;
   } else {
-    // If unit is separated or only unit is present, or only number is present with "gave":
-    // Check if any unit is mentioned
-    for (const u of unitPatterns) {
-      if (u.regex.test(doseSearchText)) {
-        unit = u.canonical;
-        break;
-      }
-    }
-
-    // Check if numeric dose alone was mentioned (e.g. "gave 2 of midazolam")
-    const gaveNumRegex = /\b(?:gave|administer(?:ed)?|push(?:ed)?)\s+(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b/i;
+    // Check if numeric dose alone was mentioned with administration verb (e.g. "gave 2 of midazolam")
+    const gaveNumRegex =
+      /\b(?:gave|administer(?:ed)?|push(?:ed)?|deliver(?:ed)?)\s+(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b/i;
     const matchGave = doseSearchText.match(gaveNumRegex);
     if (matchGave) {
       const rawNum = matchGave[1].toLowerCase();
@@ -257,44 +327,27 @@ export function extractNote(text: string, referenceTime: Date = new Date()): Ext
         dose = SPOKEN_NUMBERS[rawNum];
       } else {
         const parsed = parseFloat(rawNum);
-        if (!isNaN(parsed)) {
-          dose = parsed;
-        }
+        if (!isNaN(parsed)) dose = parsed;
       }
     }
   }
 
-  // 6. Check for Procedures (CPR, Defibrillation, Intubation, etc.)
-  // Requirement: "If the NLP detects a procedure, or if no Drug is found but text is present (like "CPR"), toggle the Draft Note into "Procedure Mode"."
-  let detectedProcedure: string | null = null;
-  for (const entry of PROCEDURE_LEXICON) {
-    for (const alias of entry.aliases) {
-      const regex = new RegExp(`\\b${alias.replace(/\s+/g, '\\s+')}\\b`, 'i');
-      if (regex.test(lower)) {
-        detectedProcedure = entry.canonical;
-        break;
-      }
-    }
-    if (detectedProcedure) break;
-  }
+  // 6. Check for Procedures (CPR, Defibrillation, Tourniquet, etc.)
+  const detectedProcedure = normalizeProcedureName(lower);
 
   const hasText = normalized.length > 0;
   // Switch into Procedure Mode if a clinical procedure is matched (when no medication is specified) or no drug is extracted
   const isProcedure = Boolean(!drug && (detectedProcedure || hasText));
-  const procedureName = isProcedure ? (detectedProcedure || normalized) : null;
+  const procedureName = isProcedure ? detectedProcedure || normalized : null;
+
+  // Leave Dose/Route blank for non-drug procedures unless an explicit quantified intervention unit (e.g. 200 J, 15 L/min) is stated
+  if (isProcedure && !unit) {
+    dose = null;
+  }
 
   // Infer clinical reason for common resuscitation or trauma procedures when none was spoken
   if (isProcedure && !reason) {
-    const procLower = procedureName?.toLowerCase() || '';
-    if (procLower.includes('cpr') || procLower.includes('defib') || procLower.includes('pacing')) {
-      reason = 'cardiac arrest';
-    } else if (procLower.includes('tourniquet') || procLower.includes('bleeding') || procLower.includes('splint')) {
-      reason = 'trauma / bleeding';
-    } else if (procLower.includes('oxygen') || procLower.includes('bvm') || procLower.includes('intubation') || procLower.includes('airway')) {
-      reason = 'breathing difficulty';
-    } else if (procLower.includes('12-lead')) {
-      reason = 'chest pain';
-    }
+    reason = inferProcedureReason(procedureName);
   }
 
   return {

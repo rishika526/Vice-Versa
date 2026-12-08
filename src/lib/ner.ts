@@ -1,7 +1,15 @@
-import type { MedReason, MedRoute, MedUnit } from './types';
-import { extractNote } from './extract';
+import type { ExtractedRecord, MedReason, MedRoute, MedUnit } from './types';
+import {
+  extractNote,
+  inferProcedureReason,
+  normalizeDoseUnitSpan,
+  normalizeDrugName,
+  normalizeProcedureName,
+  normalizeReasonSpan,
+  normalizeRouteSpan,
+} from './extract';
 
-export type NEREngineType = 'transformers-quantized' | 'clinical-rule-hybrid';
+export type NEREngineType = 'onnx' | 'fallback' | 'transformers-quantized' | 'clinical-rule-hybrid';
 export type NERModelStatus = 'idle' | 'loading' | 'cached' | 'ready' | 'fallback';
 
 export type EntityTag = 'DRUG' | 'DOSE' | 'ROUTE' | 'REASON' | 'TIME' | 'PROCEDURE' | 'O';
@@ -12,6 +20,14 @@ export interface NERToken {
   confidence: number;
 }
 
+export interface GlinerEntitySpan {
+  spanText: string;
+  start: number;
+  end: number;
+  label: string;
+  score: number;
+}
+
 export interface ExtractedNERResult {
   drug: string | null;
   dose: number | null;
@@ -19,7 +35,7 @@ export interface ExtractedNERResult {
   route: MedRoute | null;
   reason: MedReason | null;
   administeredAt: string; // ISO 8601
-  capturedAt: string;     // ISO 8601
+  capturedAt: string; // ISO 8601
   rawText: string;
   timeType: 'just_now' | 'relative' | 'explicit' | 'default_now';
   engine: NEREngineType;
@@ -45,16 +61,49 @@ export interface ExtractedNERResult {
   };
 }
 
-// Global pipeline cache and status
-let pipelineInstance: any = null;
+type WorkerOutMessage =
+  | { type: 'status'; status: 'loading'; modelName: string }
+  | { type: 'ready'; modelName: string }
+  | { type: 'fallback'; reason: string }
+  | {
+      type: 'result';
+      requestId: number;
+      engine: 'onnx' | 'fallback';
+      modelName: string;
+      entities: GlinerEntitySpan[];
+      latencyMs: number;
+    };
+
+const GLINER_MODEL_NAME = 'onnx-community/gliner_small-v2.1';
+const LOCAL_FALLBACK_NAME = 'Local Clinical Parser (Fallback)';
+
+let nerWorkerInstance: Worker | null = null;
+let initStarted = false;
 let currentStatus: NERModelStatus = 'idle';
 let currentProgress = 0;
 let statusMessage = 'Clinical data is processed and stored securely on this device.';
-let activeModelName = 'Xenova/bert-base-NER';
+let activeModelName = GLINER_MODEL_NAME;
+let nextRequestId = 1;
+
+const pendingPreloadResolvers: Array<(ready: boolean) => void> = [];
+const pendingExtractions = new Map<
+  number,
+  {
+    resolve: (res: {
+      engine: 'onnx' | 'fallback';
+      modelName: string;
+      entities: GlinerEntitySpan[];
+      latencyMs: number;
+    }) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }
+>();
 
 const statusListeners = new Set<(status: NERModelStatus, progress: number, message: string) => void>();
 
-export function subscribeNERStatus(cb: (status: NERModelStatus, progress: number, message: string) => void) {
+export function subscribeNERStatus(
+  cb: (status: NERModelStatus, progress: number, message: string) => void
+) {
   statusListeners.add(cb);
   cb(currentStatus, currentProgress, statusMessage);
   return () => {
@@ -80,82 +129,252 @@ export function getNERStatus() {
   };
 }
 
-/**
- * Initializes Xenova Transformers in-browser with offline caching.
- * Falls back safely to high-performance regex/clinical rule engine if offline or unsupported.
- */
-export async function initNERPipeline(): Promise<boolean> {
-  if (pipelineInstance) {
-    notifyStatus('ready', 100, 'Clinical data is processed and stored securely on this device.');
-    return true;
+function ensureNERWorker(): Worker | null {
+  if (typeof window === 'undefined' || typeof Worker === 'undefined') {
+    return null;
   }
 
-  // Prevent multiple overlapping loading calls
-  if (currentStatus === 'loading') {
-    return false;
-  }
+  if (!nerWorkerInstance) {
+    try {
+      nerWorkerInstance = new Worker(new URL('../workers/nerWorker.ts', import.meta.url), {
+        type: 'module',
+      });
 
-  notifyStatus('loading', 10, 'Initializing In-Browser Transformers.js engine...');
+      nerWorkerInstance.addEventListener('message', (event: MessageEvent<WorkerOutMessage>) => {
+        const msg = event.data;
+        if (!msg) return;
 
-  try {
-    // Only attempt transformers loading in an environment with window / indexedDB / CacheStorage
-    const isBrowser = typeof window !== 'undefined';
-    if (!isBrowser) {
-      notifyStatus('fallback', 100, 'Clinical data is processed and stored securely on this device.');
-      return false;
-    }
-
-    notifyStatus('loading', 25, 'Configuring quantized ONNX runtime & browser cache...');
-
-    // Dynamic import to prevent bundling overhead
-    const { pipeline, env } = await import('@xenova/transformers');
-
-    // Configure cache and offline-friendliness
-    if (env) {
-      env.useBrowserCache = true;
-      env.allowLocalModels = false;
-      // Use remote models when downloading first time, then Cache API handles offline
-      env.allowRemoteModels = true;
-      if (env.backends?.onnx?.wasm) {
-        env.backends.onnx.wasm.wasmPaths =
-          'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/';
-      }
-    }
-
-    notifyStatus('loading', 45, 'Loading quantized NER model (Xenova/bert-base-NER)...');
-
-    // Timeout safeguard: if downloading takes longer than 6 seconds (e.g. offline or slow network),
-    // immediately transition to fallback rule engine without blocking the user
-    const loadPromise = pipeline('token-classification', activeModelName, {
-      quantized: true,
-      progress_callback: (p: any) => {
-        if (p && typeof p.progress === 'number') {
-          const pct = Math.min(99, Math.round(p.progress * 100));
-          notifyStatus('loading', pct, `Caching model weights: ${pct}% (${p.file || 'weights.onnx'})`);
+        if (msg.type === 'status') {
+          activeModelName = msg.modelName || GLINER_MODEL_NAME;
+          notifyStatus('loading', 35, 'Loading on-device GLiNER clinical extractor...');
+          return;
         }
-      },
-    });
 
-    const timeoutPromise = new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('Model loading timed out (Device offline or slow connection)')), 6500);
-    });
+        if (msg.type === 'ready') {
+          activeModelName = msg.modelName || GLINER_MODEL_NAME;
+          notifyStatus('ready', 100, 'On-device clinical extractor ready.');
+          while (pendingPreloadResolvers.length > 0) {
+            pendingPreloadResolvers.shift()?.(true);
+          }
+          return;
+        }
 
-    pipelineInstance = await Promise.race([loadPromise, timeoutPromise]);
-    notifyStatus('ready', 100, 'Clinical data is processed and stored securely on this device.');
-    return true;
-  } catch (err: any) {
-    console.info('Transformers.js model loading note (falling back to Edge Clinical AI):', err?.message || err);
-    notifyStatus(
-      'fallback',
-      100,
-      'Clinical data is processed and stored securely on this device.'
-    );
-    return false;
+        if (msg.type === 'fallback') {
+          notifyStatus('fallback', 100, 'Local clinical parser active.');
+          while (pendingPreloadResolvers.length > 0) {
+            pendingPreloadResolvers.shift()?.(false);
+          }
+          return;
+        }
+
+        if (msg.type === 'result') {
+          const pending = pendingExtractions.get(msg.requestId);
+          if (pending) {
+            clearTimeout(pending.timer);
+            pendingExtractions.delete(msg.requestId);
+            pending.resolve({
+              engine: msg.engine,
+              modelName: msg.modelName,
+              entities: msg.entities || [],
+              latencyMs: msg.latencyMs,
+            });
+          }
+        }
+      });
+
+      nerWorkerInstance.addEventListener('error', (err) => {
+        console.warn('[F2R GLiNER ONNX] Worker error, activating fallback:', err.message);
+        notifyStatus('fallback', 100, 'Local clinical parser active.');
+        while (pendingPreloadResolvers.length > 0) {
+          pendingPreloadResolvers.shift()?.(false);
+        }
+        for (const [reqId, pending] of pendingExtractions.entries()) {
+          clearTimeout(pending.timer);
+          pending.resolve({
+            engine: 'fallback',
+            modelName: LOCAL_FALLBACK_NAME,
+            entities: [],
+            latencyMs: 1,
+          });
+          pendingExtractions.delete(reqId);
+        }
+      });
+    } catch (err) {
+      console.warn('[F2R GLiNER ONNX] Unable to start Web Worker, using fallback:', err);
+      return null;
+    }
   }
+
+  return nerWorkerInstance;
 }
 
 /**
- * Splits raw text into token segments and labels each segment with DRUG, DOSE, ROUTE, REASON, TIME, or O.
+ * Quietly preloads & caches the INT8 GLiNER ONNX model inside a background Web Worker.
+ * Never blocks UI interaction and safely falls back to the local clinical parser.
+ */
+export async function initNERPipeline(): Promise<boolean> {
+  if (currentStatus === 'ready') return true;
+  if (currentStatus === 'fallback') return false;
+
+  const worker = ensureNERWorker();
+  if (!worker) {
+    notifyStatus('fallback', 100, 'Local clinical parser active.');
+    return false;
+  }
+
+  return new Promise<boolean>((resolve) => {
+    pendingPreloadResolvers.push(resolve);
+    if (!initStarted) {
+      initStarted = true;
+      notifyStatus('loading', 15, 'Preparing clinical extractor in background...');
+      worker.postMessage({ type: 'preload' });
+    }
+  });
+}
+
+function runWorkerInference(
+  text: string,
+  timeoutMs: number = 4000
+): Promise<{
+  engine: 'onnx' | 'fallback';
+  modelName: string;
+  entities: GlinerEntitySpan[];
+  latencyMs: number;
+}> {
+  const worker = ensureNERWorker();
+  if (!worker) {
+    return Promise.resolve({
+      engine: 'fallback',
+      modelName: LOCAL_FALLBACK_NAME,
+      entities: [],
+      latencyMs: 1,
+    });
+  }
+
+  const requestId = nextRequestId++;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingExtractions.delete(requestId);
+      resolve({
+        engine: 'fallback',
+        modelName: LOCAL_FALLBACK_NAME,
+        entities: [],
+        latencyMs: timeoutMs,
+      });
+    }, timeoutMs);
+
+    pendingExtractions.set(requestId, { resolve, timer });
+    worker.postMessage({ type: 'extract', requestId, text });
+  });
+}
+
+function toTitleCase(input: string): string {
+  return input
+    .trim()
+    .split(/\s+/)
+    .map((word) => (word.length > 0 ? word[0].toUpperCase() + word.slice(1).toLowerCase() : ''))
+    .join(' ');
+}
+
+function pickTopEntity(entities: GlinerEntitySpan[], labels: string[]): GlinerEntitySpan | null {
+  const matching = entities
+    .filter((e) => labels.includes(e.label.toLowerCase()) && e.spanText.trim().length > 0)
+    .sort((a, b) => b.score - a.score);
+  return matching[0] || null;
+}
+
+/**
+ * Merges GLiNER ONNX zero-shot entity spans cleanly with deterministic clinical normalization
+ * and preserves non-drug procedure safeguards (blank Dose/Route for CPR, tourniquet, etc.).
+ */
+export function mergeGlinerSpans(
+  text: string,
+  entities: GlinerEntitySpan[],
+  baseResult: ExtractedRecord
+): ExtractedRecord {
+  if (!entities || entities.length === 0) {
+    return baseResult;
+  }
+
+  const medSpan = pickTopEntity(entities, ['medication']);
+  const procSpan = pickTopEntity(entities, ['medical procedure']);
+  const doseSpan = pickTopEntity(entities, ['dosage']);
+  const routeSpan = pickTopEntity(entities, ['administration route']);
+  const reasonSpan = pickTopEntity(entities, ['medical condition', 'symptom']);
+
+  let drug = baseResult.drug;
+  let isProcedure = Boolean(baseResult.isProcedure);
+  let procedureName = baseResult.procedureName || null;
+
+  // Prefer explicit clinical lexicon normalization, or accept unseen GLiNER medication/procedure spans
+  if (!drug && medSpan) {
+    const procAlias = normalizeProcedureName(medSpan.spanText);
+    if (procAlias) {
+      isProcedure = true;
+      procedureName = procAlias;
+    } else {
+      drug = normalizeDrugName(medSpan.spanText) || toTitleCase(medSpan.spanText);
+      isProcedure = false;
+      procedureName = null;
+    }
+  } else if (!drug && !normalizeProcedureName(text) && procSpan) {
+    isProcedure = true;
+    procedureName = normalizeProcedureName(procSpan.spanText) || toTitleCase(procSpan.spanText);
+  }
+
+  let dose = baseResult.dose;
+  let unit = baseResult.unit;
+  if ((dose === null || unit === null) && doseSpan) {
+    const parsedDose = normalizeDoseUnitSpan(doseSpan.spanText);
+    if (parsedDose.unit !== null) {
+      dose = parsedDose.dose;
+      unit = parsedDose.unit;
+    } else if (parsedDose.dose !== null && !isProcedure) {
+      dose = parsedDose.dose;
+    }
+  }
+
+  let route = baseResult.route;
+  if (!route && routeSpan && !isProcedure) {
+    route = normalizeRouteSpan(routeSpan.spanText) || routeSpan.spanText.trim();
+  }
+
+  // Strictly leave Dose & Route blank for non-drug procedures without quantified unit (CPR, tourniquet, etc.)
+  if (isProcedure && !unit) {
+    dose = null;
+    route = null;
+  }
+
+  let reason = baseResult.reason;
+  if (!reason && reasonSpan) {
+    reason = normalizeReasonSpan(reasonSpan.spanText) || reasonSpan.spanText.trim().toLowerCase();
+  }
+  if (isProcedure && !reason) {
+    reason = inferProcedureReason(procedureName);
+  }
+
+  return {
+    ...baseResult,
+    drug,
+    dose,
+    unit,
+    route,
+    reason,
+    isProcedure,
+    procedureName,
+    extractedFields: {
+      drug: drug !== null,
+      dose: dose !== null,
+      unit: unit !== null,
+      route: route !== null,
+      reason: reason !== null,
+      time: baseResult.extractedFields.time,
+    },
+  };
+}
+
+/**
+ * Splits raw text into token segments and labels each segment with DRUG, DOSE, ROUTE, REASON, TIME, PROCEDURE, or O.
  */
 export function tokenizeAndTag(
   text: string,
@@ -166,11 +385,11 @@ export function tokenizeAndTag(
   reason: MedReason | null,
   timeType: string,
   isProcedure: boolean = false,
-  procedureName: string | null = null
+  procedureName: string | null = null,
+  glinerEntities: GlinerEntitySpan[] = []
 ): NERToken[] {
   if (!text.trim()) return [];
 
-  // Identify entity spans in raw text
   interface Span {
     start: number;
     end: number;
@@ -180,9 +399,31 @@ export function tokenizeAndTag(
 
   const spans: Span[] = [];
 
-  // Tag Procedure if in Procedure Mode
-  if (isProcedure) {
-    const procRegex = /\b(cpr|chest\s*compressions?|cardiopulmonary\s*resuscitation|defibrillat(?:ion|ed|or)?|defib|shock(?:ed)?|intubat(?:ion|ed)?|advanced\s*airway|ett|endotracheal\s*tube|bvm|bag\s*valve\s*mask|tourniquet|pressure\s*dressing|wound\s*packing|pacing|cardioversion|suction(?:ing)?|i-?gel|non-rebreather|nrb|nasal\s*cannula|12-?lead|ec?g|c-collar|cervical\s*collar|splint(?:ed)?|blood\s*sugar|bgl|iv\s*access)\b/gi;
+  // Map GLiNER ONNX spans directly when available
+  for (const ent of glinerEntities) {
+    if (typeof ent.start !== 'number' || typeof ent.end !== 'number' || ent.end <= ent.start) continue;
+    const lbl = ent.label.toLowerCase();
+    let tag: EntityTag | null = null;
+    if (lbl === 'medication') tag = normalizeProcedureName(ent.spanText) ? 'PROCEDURE' : 'DRUG';
+    else if (lbl === 'medical procedure') tag = 'PROCEDURE';
+    else if (lbl === 'dosage' && (!isProcedure || unit !== null)) tag = 'DOSE';
+    else if (lbl === 'administration route' && (!isProcedure || route !== null)) tag = 'ROUTE';
+    else if (lbl === 'medical condition' || lbl === 'symptom') tag = 'REASON';
+
+    if (tag) {
+      spans.push({
+        start: Math.max(0, ent.start),
+        end: Math.min(text.length, ent.end),
+        tag,
+        confidence: Number(ent.score.toFixed(2)),
+      });
+    }
+  }
+
+  // Fallback/supplemental tagging for lexical and normalized time spans
+  if (isProcedure && !spans.some((s) => s.tag === 'PROCEDURE')) {
+    const procRegex =
+      /\b(cpr|chest\s*compressions?|cardiopulmonary\s*resuscitation|defibrillat(?:ion|ed|or)?|defib|shock(?:ed)?|intubat(?:ion|ed)?|advanced\s*airway|ett|endotracheal\s*tube|bvm|bag\s*valve\s*mask|tourniquet|pressure\s*dressing|wound\s*packing|pacing|cardioversion|suction(?:ing)?|i-?gel|non-rebreather|nrb|nasal\s*cannula|12-?lead|ec?g|c-collar|cervical\s*collar|splint(?:ed)?|blood\s*sugar|bgl|iv\s*access)\b/gi;
     let m: RegExpExecArray | null;
     let matchedAny = false;
     while ((m = procRegex.exec(text)) !== null) {
@@ -194,7 +435,6 @@ export function tokenizeAndTag(
       });
       matchedAny = true;
     }
-    // If no specific keyword matched but procedureName or full text is present
     if (!matchedAny && procedureName && text.toLowerCase().includes(procedureName.toLowerCase())) {
       const idx = text.toLowerCase().indexOf(procedureName.toLowerCase());
       spans.push({
@@ -206,10 +446,12 @@ export function tokenizeAndTag(
     }
   }
 
-  // 1. Tag Drug (if present)
-  if (drug) {
+  if (drug && !spans.some((s) => s.tag === 'DRUG')) {
     const escapedDrug = drug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const drugPattern = new RegExp(`\\b${escapedDrug.toLowerCase()}\\b|\\b(versed|adrenaline|epi|morphine|sublimaze|narcan|asa|aspirin|nitro|gtn|txa|cordarone|zofran|albuterol|ventolin|atrovent|valium|ketalar|d50|dextrose|oral glucose|glucagon|oxygen|o2|saline|nacl)\\b`, 'gi');
+    const drugPattern = new RegExp(
+      `\\b${escapedDrug.toLowerCase()}\\b|\\b(versed|adrenaline|epi|morphine|sublimaze|narcan|asa|aspirin|nitro|gtn|txa|cordarone|zofran|albuterol|ventolin|atrovent|valium|ketalar|d50|dextrose|oral glucose|glucagon|oxygen|o2|saline|nacl)\\b`,
+      'gi'
+    );
     let m: RegExpExecArray | null;
     while ((m = drugPattern.exec(text)) !== null) {
       spans.push({
@@ -218,24 +460,23 @@ export function tokenizeAndTag(
         tag: 'DRUG',
         confidence: 0.99,
       });
-      break; // tag primary match
+      break;
     }
   }
 
-  // 2. Tag Route
-  if (route) {
+  if (route && !spans.some((s) => s.tag === 'ROUTE')) {
     const routeRegexMap: Partial<Record<string, RegExp>> = {
       'IV push': /\b(iv\s*push|intravenous\s*push|i\.v\.\s*push)\b/i,
-      'IV': /\b(iv|intravenous|i\.v\.)\b/i,
-      'IM': /\b(im|intramuscular|i\.m\.)\b/i,
-      'IO': /\b(io|intraosseous|i\.o\.)\b/i,
-      'SC': /\b(subcut|subcutaneous|sq|s\.c\.)\b/i,
-      'sublingual': /\b(sublingual|sublingually|sub-lingual|s\.l\.|sl|under\s*tongue)\b/i,
-      'intranasal': /\b(intranasal|intranasally|intra-nasal|nasal|i\.n\.)\b/i,
-      'nebulised': /\b(nebulised|nebulized|nebuliser|nebulizer|neb|nebs)\b/i,
-      'inhaled': /\b(inhaled|inhaler|mdi|puff|mask|cannula)\b/i,
-      'topical': /\b(topical|topically|ointment|patch|transdermal)\b/i,
-      'oral': /\b(oral|orally|chewed|by\s*mouth|po|p\.o\.)\b/i,
+      IV: /\b(iv|intravenous|i\.v\.)\b/i,
+      IM: /\b(im|intramuscular|i\.m\.)\b/i,
+      IO: /\b(io|intraosseous|i\.o\.)\b/i,
+      SC: /\b(subcut|subcutaneous|sq|s\.c\.)\b/i,
+      sublingual: /\b(sublingual|sublingually|sub-lingual|s\.l\.|sl|under\s*tongue)\b/i,
+      intranasal: /\b(intranasal|intranasally|intra-nasal|nasal|i\.n\.)\b/i,
+      nebulised: /\b(nebulised|nebulized|nebuliser|nebulizer|neb|nebs)\b/i,
+      inhaled: /\b(inhaled|inhaler|mdi|puff|mask|cannula)\b/i,
+      topical: /\b(topical|topically|ointment|patch|transdermal)\b/i,
+      oral: /\b(oral|orally|chewed|by\s*mouth|po|p\.o\.)\b/i,
       'N/A': /\b(n\/a|none)\b/i,
     };
 
@@ -253,14 +494,14 @@ export function tokenizeAndTag(
     }
   }
 
-  // 3. Tag Dose & Unit
-  if (dose !== null || unit !== null) {
-    // Look for spoken or numeric dose in text
-    const doseRegex = /\b(zero\s*point\s*five|point\s*five|one\s*point\s*five|two\s*point\s*five|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+(?:\.\d+)?)\s*(?:milligrams?|milligrammes?|mg|micrograms?|microgrammes?|mcg|milliliters?|millilitres?|ml|grams?|g|l\/min|lpm|liters?\s*per\s*minute)?\b/i;
+  if ((dose !== null || unit !== null) && !spans.some((s) => s.tag === 'DOSE')) {
+    const doseRegex =
+      /\b(zero\s*point\s*five|point\s*five|one\s*point\s*five|two\s*point\s*five|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+(?:\.\d+)?)\s*(?:milligrams?|milligrammes?|mg|micrograms?|microgrammes?|mcg|milliliters?|millilitres?|ml|grams?|g|l\/min|lpm|liters?\s*per\s*minute|joules?|j)?\b/i;
     const match = text.match(doseRegex);
     if (match && match.index !== undefined && match[0].trim().length > 0) {
-      // Avoid tagging pure numbers if they correspond to time
-      const isTimeNumber = /at\s+\d+:\d+/i.test(text.substring(Math.max(0, match.index - 5), match.index + match[0].length + 5));
+      const isTimeNumber = /at\s+\d+:\d+/i.test(
+        text.substring(Math.max(0, match.index - 5), match.index + match[0].length + 5)
+      );
       if (!isTimeNumber) {
         spans.push({
           start: match.index,
@@ -272,9 +513,9 @@ export function tokenizeAndTag(
     }
   }
 
-  // 4. Tag Reason
-  if (reason) {
-    const reasonRegex = /\b(active\s*seizure|seizure|seizures|seizing|cardiac\s*arrest|asystole|anaphylaxis|anaphylactic|severe\s*pain|pain|overdose|opioid\s*overdose|low\s*sugar|hypoglycemia|chest\s*pain|breathing\s*difficulty|shortness\s*of\s*breath|asthma\s*attack|trauma|bleeding|hemorrhage|stroke|cva|nausea|vomiting|burns?)\b/i;
+  if (reason && !spans.some((s) => s.tag === 'REASON')) {
+    const reasonRegex =
+      /\b(active\s*seizure|seizure|seizures|seizing|cardiac\s*arrest|asystole|anaphylaxis|anaphylactic|severe\s*pain|pain|overdose|opioid\s*overdose|low\s*sugar|hypoglycemia|chest\s*pain|breathing\s*difficulty|shortness\s*of\s*breath|asthma\s*attack|trauma|bleeding|hemorrhage|stroke|cva|nausea|vomiting|burns?)\b/i;
     const match = text.match(reasonRegex);
     if (match && match.index !== undefined) {
       spans.push({
@@ -286,9 +527,9 @@ export function tokenizeAndTag(
     }
   }
 
-  // 5. Tag Time
   if (timeType !== 'default_now') {
-    const timeRegex = /\b(just\s*now|right\s*now|now|\d+\s*(?:minute|minutes|min|mins)\s*ago|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:minute|minutes|min|mins)\s*ago|at\s+\d{1,2}:\d{2})\b/i;
+    const timeRegex =
+      /\b(just\s*now|right\s*now|now|\d+\s*(?:minute|minutes|min|mins)\s*ago|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:minute|minutes|min|mins)\s*ago|at\s+\d{1,2}:\d{2})\b/i;
     const match = text.match(timeRegex);
     if (match && match.index !== undefined) {
       spans.push({
@@ -300,8 +541,8 @@ export function tokenizeAndTag(
     }
   }
 
-  // Sort spans by start position, removing overlaps
-  spans.sort((a, b) => a.start - b.start);
+  // Sort spans by start position and higher confidence, removing overlaps
+  spans.sort((a, b) => (a.start !== b.start ? a.start - b.start : b.confidence - a.confidence));
   const cleanSpans: Span[] = [];
   let lastEnd = 0;
   for (const s of spans) {
@@ -311,7 +552,6 @@ export function tokenizeAndTag(
     }
   }
 
-  // Construct final token array with non-entity words as 'O'
   const tokens: NERToken[] = [];
   let cursor = 0;
 
@@ -343,9 +583,9 @@ export function tokenizeAndTag(
 }
 
 /**
- * Main In-Browser Edge AI NER extractor function.
- * Takes user text and extracts Drug, Dose, and Route (+ Unit, Reason, Time).
- * Combines transformers.js token-classification with clinical rule validation.
+ * Main In-Browser Clinical Entity Extraction function.
+ * Routes extraction through the dedicated GLiNER ONNX INT8 Web Worker when loaded,
+ * with automatic sub-millisecond local fallback while caching or on constrained devices.
  */
 export async function extractMedicationNER(
   text: string,
@@ -353,30 +593,22 @@ export async function extractMedicationNER(
 ): Promise<ExtractedNERResult> {
   const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-  // Run core clinical rule extractor
-  const baseResult = extractNote(text, referenceTime);
+  const fallbackRecord = extractNote(text, referenceTime);
+  const workerRes = await runWorkerInference(text);
 
-  let engineUsed: NEREngineType = 'clinical-rule-hybrid';
-  let modelNameUsed = 'Edge AI Clinical Lexicon & Regex';
+  const engineUsed: NEREngineType = workerRes.engine === 'onnx' ? 'onnx' : 'fallback';
+  const modelNameUsed =
+    engineUsed === 'onnx' ? workerRes.modelName : LOCAL_FALLBACK_NAME;
 
-  // If transformers.js is initialized and ready in-browser, run it to enhance entities
-  if (pipelineInstance) {
-    try {
-      engineUsed = 'transformers-quantized';
-      modelNameUsed = activeModelName;
-      // Run token-classification pipeline on input text
-      await pipelineInstance(text);
-    } catch (err) {
-      console.warn('Transformers inference skipped/failed, using edge rules:', err);
-      engineUsed = 'clinical-rule-hybrid';
-    }
-  }
+  const finalRecord =
+    engineUsed === 'onnx' && workerRes.entities.length > 0
+      ? mergeGlinerSpans(text, workerRes.entities, fallbackRecord)
+      : fallbackRecord;
 
-  // Compute confidence scores
-  const drugConf = baseResult.drug ? (baseResult.extractedFields.drug ? 0.99 : 0.85) : 0;
-  const doseConf = baseResult.dose !== null ? (baseResult.unit ? 0.98 : 0.8) : 0;
-  const routeConf = baseResult.route ? 0.97 : 0;
-  const reasonConf = baseResult.reason ? 0.95 : 0;
+  const drugConf = finalRecord.drug ? (finalRecord.extractedFields.drug ? 0.99 : 0.85) : 0;
+  const doseConf = finalRecord.dose !== null ? (finalRecord.unit ? 0.98 : 0.8) : 0;
+  const routeConf = finalRecord.route ? 0.97 : 0;
+  const reasonConf = finalRecord.reason ? 0.95 : 0;
 
   const validScores = [drugConf, doseConf, routeConf, reasonConf].filter((s) => s > 0);
   const overallConf =
@@ -384,34 +616,51 @@ export async function extractMedicationNER(
       ? parseFloat((validScores.reduce((a, b) => a + b, 0) / validScores.length).toFixed(2))
       : 0;
 
-  // Generate tagged token segments for visual highlighting
   const tokens = tokenizeAndTag(
     text,
-    baseResult.drug,
-    baseResult.dose,
-    baseResult.unit,
-    baseResult.route,
-    baseResult.reason,
-    baseResult.timeType,
-    baseResult.isProcedure,
-    baseResult.procedureName
+    finalRecord.drug,
+    finalRecord.dose,
+    finalRecord.unit,
+    finalRecord.route,
+    finalRecord.reason,
+    finalRecord.timeType,
+    finalRecord.isProcedure,
+    finalRecord.procedureName,
+    workerRes.entities
   );
 
   const endTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const latencyMs = Math.max(1, Math.round(endTime - startTime));
 
+  console.info('[F2R GLiNER ONNX]', {
+    latencyMs,
+    engine: engineUsed,
+    model: modelNameUsed,
+    entities: {
+      intervention: finalRecord.isProcedure
+        ? finalRecord.procedureName || finalRecord.drug
+        : finalRecord.drug,
+      isProcedure: Boolean(finalRecord.isProcedure),
+      dose: finalRecord.dose,
+      unit: finalRecord.unit,
+      route: finalRecord.route,
+      indication: finalRecord.reason,
+      spans: workerRes.entities,
+    },
+  });
+
   return {
-    drug: baseResult.drug,
-    dose: baseResult.dose,
-    unit: baseResult.unit,
-    route: baseResult.route,
-    reason: baseResult.reason,
-    administeredAt: baseResult.administeredAt,
-    capturedAt: baseResult.capturedAt,
-    rawText: baseResult.rawText,
-    timeType: baseResult.timeType,
-    isProcedure: Boolean(baseResult.isProcedure),
-    procedureName: baseResult.procedureName || null,
+    drug: finalRecord.drug,
+    dose: finalRecord.dose,
+    unit: finalRecord.unit,
+    route: finalRecord.route,
+    reason: finalRecord.reason,
+    administeredAt: finalRecord.administeredAt,
+    capturedAt: finalRecord.capturedAt,
+    rawText: finalRecord.rawText,
+    timeType: finalRecord.timeType,
+    isProcedure: Boolean(finalRecord.isProcedure),
+    procedureName: finalRecord.procedureName || null,
     engine: engineUsed,
     modelName: modelNameUsed,
     latencyMs,
@@ -423,6 +672,6 @@ export async function extractMedicationNER(
       overall: overallConf,
     },
     tokens,
-    extractedFields: baseResult.extractedFields,
+    extractedFields: finalRecord.extractedFields,
   };
 }

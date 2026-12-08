@@ -12,7 +12,7 @@ import {
 import type { ExtractedNERResult, MedRoute, MedReason, MedUnit } from '../lib/types';
 import { formatTimeHHMM } from '../lib/fhir';
 
-const COMPACT_UNITS: MedUnit[] = ['mg', 'mcg', 'ml', 'g', 'L/min'];
+const COMPACT_UNITS: MedUnit[] = ['mg', 'mcg', 'ml', 'g', 'L/min', 'J'];
 const QUICK_ROUTE_CHIPS: { value: MedRoute; label: string }[] = [
   { value: 'IV', label: 'IV' },
   { value: 'IM', label: 'IM' },
