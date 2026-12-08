@@ -116,6 +116,10 @@ export async function initNERPipeline(): Promise<boolean> {
       env.allowLocalModels = false;
       // Use remote models when downloading first time, then Cache API handles offline
       env.allowRemoteModels = true;
+      if (env.backends?.onnx?.wasm) {
+        env.backends.onnx.wasm.wasmPaths =
+          'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/';
+      }
     }
 
     notifyStatus('loading', 45, 'Loading quantized NER model (Xenova/bert-base-NER)...');

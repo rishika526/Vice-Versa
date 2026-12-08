@@ -3,6 +3,21 @@ import { pipeline, env, type AutomaticSpeechRecognitionPipeline, type ProgressIn
 // Configure Hugging Face Transformers for browser Cache API persistence (true offline / Airplane Mode)
 env.allowLocalModels = false;
 env.useBrowserCache = true;
+env.useWasmCache = true;
+
+// Load ONNX Runtime WASM + factory from official jsDelivr CDN matching installed onnxruntime-web
+// so Cache Storage handles offline persistence without exceeding Cloudflare Pages 25 MiB file limit.
+const ORT_WASM_VERSION =
+  env.backends?.onnx?.versions?.web || '1.31.0-dev.20260914-8d85527a0';
+const ORT_WASM_CDN_PREFIX = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_WASM_VERSION}/dist/`;
+
+if (env.backends?.onnx?.wasm) {
+  env.backends.onnx.wasm.wasmPaths = {
+    mjs: `${ORT_WASM_CDN_PREFIX}ort-wasm-simd-threaded.asyncify.mjs`,
+    wasm: `${ORT_WASM_CDN_PREFIX}ort-wasm-simd-threaded.asyncify.wasm`,
+  };
+  env.backends.onnx.wasm.proxy = false;
+}
 
 const MODEL_ID = 'onnx-community/whisper-base.en';
 
