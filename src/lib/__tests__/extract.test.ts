@@ -75,4 +75,26 @@ describe('Local Rule-Based Extractor (Field-to-Record)', () => {
     expect(result.route).toBe('intranasal');
     expect(result.reason).toBe('overdose');
   });
+
+  it('Handles broad prehospital ambulance cases (Aspirin oral, Oxygen L/min, Tourniquet trauma)', () => {
+    const aspirin = extractNote('Gave 324 mg aspirin oral just now for chest pain', refTime);
+    expect(aspirin.drug).toBe('Aspirin');
+    expect(aspirin.dose).toBe(324);
+    expect(aspirin.unit).toBe('mg');
+    expect(aspirin.route).toBe('oral');
+    expect(aspirin.reason).toBe('chest pain');
+    expect(aspirin.isProcedure).toBe(false);
+
+    const oxygen = extractNote('Administered 15 L/min oxygen via non-rebreather mask for breathing difficulty', refTime);
+    expect(oxygen.drug).toBe('Oxygen');
+    expect(oxygen.dose).toBe(15);
+    expect(oxygen.unit).toBe('L/min');
+    expect(oxygen.route).toBe('inhaled');
+    expect(oxygen.reason).toBe('breathing difficulty');
+
+    const trauma = extractNote('Applied tourniquet to right leg for trauma bleeding', refTime);
+    expect(trauma.isProcedure).toBe(true);
+    expect(trauma.procedureName).toContain('Tourniquet');
+    expect(trauma.reason).toBe('trauma / bleeding');
+  });
 });

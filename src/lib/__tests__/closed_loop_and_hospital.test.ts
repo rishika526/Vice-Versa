@@ -122,4 +122,28 @@ describe('Closed-Loop Validation & Hospital ED Telemetry', () => {
     acknowledgeEvent(eventId);
     expect(isEventAcknowledged(eventId)).toBe(true);
   });
+
+  it('Preserves non-injected N/A routes and Other Details (patient reaction / follow-up) in exports', () => {
+    const rec: ConfirmedRecord = {
+      id: 'rec-extra-1',
+      drug: 'Aspirin',
+      dose: 324,
+      unit: 'mg',
+      route: 'N/A',
+      reason: 'chest pain',
+      administeredAt: '2026-12-08T07:10:00.000Z',
+      capturedAt: '2026-12-08T07:10:05.000Z',
+      rawText: 'Gave 324 mg aspirin for chest pain',
+      additionalDetails: 'Patient pain improved 8/10 to 4/10; 12-lead ECG performed afterward.',
+      previousHash: '0'.repeat(64),
+      hash: 'def',
+      timestamp: Date.now(),
+      safetyWarnings: [],
+      safetyAcknowledged: false,
+    };
+
+    const fhir = buildFHIRMedicationAdministration(rec);
+    expect(fhir.note).toHaveLength(2);
+    expect(fhir.note[1].text).toContain('12-lead ECG performed afterward');
+  });
 });

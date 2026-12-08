@@ -4,36 +4,47 @@
 
 :root {
   color-scheme: light;
-  --bg-main: #F7FAFC;
-  --teal-primary: #0E7C86;
-  --teal-dark: #0F766E;
+  --bg-main: #F2F6F9;
+  --surface-card: #FFFFFF;
+  --teal-primary: #0B6E75;
+  --teal-dark: #0B5A61;
   --amber-warning: #D97706;
 }
 
-html, body {
-  background-color: #F7FAFC;
-  color: #1E293B;
+html,
+body {
+  background-color: #F2F6F9;
+  color: #0F172A;
   -webkit-tap-highlight-color: transparent;
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  scroll-behavior: smooth;
+}
+
+/* Daylight Precision Clinical ambient background */
+.clinical-canvas {
+  background-color: #F2F6F9;
+  background-image:
+    radial-gradient(at 88% 4%, rgba(13, 148, 136, 0.08) 0px, transparent 48%),
+    radial-gradient(at 8% 92%, rgba(2, 132, 199, 0.06) 0px, transparent 48%);
 }
 
 /* Dark mode override for Hospital ED View */
 body.ed-dark-mode {
-  background-color: #0B1120 !important;
+  background-color: #06090F !important;
   color: #F1F5F9 !important;
   color-scheme: dark !important;
 }
 
 body.ed-dark-mode ::-webkit-scrollbar-track {
-  background: #0F172A;
+  background: #0B111C;
 }
 
 body.ed-dark-mode ::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: #273449;
 }
 
 body.ed-dark-mode ::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+  background: #3B4E6B;
 }
 
 /* Custom scrollbars for clean clinical look */
@@ -43,7 +54,7 @@ body.ed-dark-mode ::-webkit-scrollbar-thumb:hover {
 }
 
 ::-webkit-scrollbar-track {
-  background: #F1F5F9;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
@@ -55,70 +66,103 @@ body.ed-dark-mode ::-webkit-scrollbar-thumb:hover {
   background: #94A3B8;
 }
 
+/* Sleek glass clinical surfaces */
+.clinical-card {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(203, 213, 225, 0.72);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 10px 28px -6px rgba(15, 23, 42, 0.05);
+}
+
+.ed-panel {
+  background: linear-gradient(180deg, rgba(16, 24, 39, 0.94) 0%, rgba(11, 17, 29, 0.96) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 16px 36px -12px rgba(0, 0, 0, 0.55);
+}
+
 /* Pulse animation for active voice mic */
 @keyframes ring-pulse {
   0% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(14, 124, 134, 0.6);
+    transform: scale(0.92);
+    opacity: 0.75;
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.45);
   }
+
   70% {
-    transform: scale(1.08);
-    box-shadow: 0 0 0 24px rgba(14, 124, 134, 0);
+    transform: scale(1.14);
+    opacity: 0;
+    box-shadow: 0 0 0 22px rgba(225, 29, 72, 0);
   }
+
   100% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(14, 124, 134, 0);
+    transform: scale(0.92);
+    opacity: 0;
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0);
   }
 }
 
 .animate-mic-pulse {
-  animation: ring-pulse 1.8s infinite cubic-bezier(0.4, 0, 0.6, 1);
+  animation: ring-pulse 1.6s infinite cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes wave-bounce {
-  0%, 100% {
-    height: 8px;
+
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.6;
   }
+
   50% {
-    height: 32px;
+    transform: scaleY(1);
+    opacity: 1;
   }
 }
 
 .wave-bar {
-  animation: wave-bounce 1.2s ease-in-out infinite;
+  transform-origin: center;
+  animation: wave-bounce 0.9s ease-in-out infinite;
 }
 
-/* Flashing emergency beacon for Hospital ED incoming ambulance card */
+/* Smooth critical handover beacon for Hospital ED incoming ambulance card */
 @keyframes hospital-pulse-beacon {
-  0%, 100% {
-    border-color: #EF4444;
-    box-shadow: 0 0 20px rgba(239, 68, 68, 0.45);
+
+  0%,
+  100% {
+    border-color: rgba(245, 158, 11, 0.65);
+    box-shadow: 0 0 24px rgba(245, 158, 11, 0.16), 0 16px 40px -12px rgba(0, 0, 0, 0.6);
   }
+
   50% {
-    border-color: #F59E0B;
-    box-shadow: 0 0 40px rgba(245, 158, 11, 0.75);
+    border-color: rgba(239, 68, 68, 0.85);
+    box-shadow: 0 0 38px rgba(239, 68, 68, 0.28), 0 16px 44px -12px rgba(0, 0, 0, 0.7);
   }
 }
 
 .animate-hospital-beacon {
-  animation: hospital-pulse-beacon 1.2s infinite ease-in-out;
+  animation: hospital-pulse-beacon 1.6s infinite ease-in-out;
 }
 
-/* Flashing text alert */
 @keyframes flash-text {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
+  50% { opacity: 0.55; }
 }
 
 .animate-flash-text {
-  animation: flash-text 0.8s infinite ease-in-out;
+  animation: flash-text 1.1s infinite ease-in-out;
 }
 
-/* ECG / Telemetry grid pattern */
+/* Telemetry grid pattern for Hospital ED Monitor */
 .telemetry-grid {
-  background-image: linear-gradient(rgba(14, 165, 233, 0.05) 1px, transparent 1px),
-                    linear-gradient(90deg, rgba(14, 165, 233, 0.05) 1px, transparent 1px);
-  background-size: 20px 20px;
+  background-color: #06090F;
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(20, 184, 166, 0.08) 0%, transparent 55%),
+    linear-gradient(rgba(45, 212, 191, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(45, 212, 191, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px, 24px 24px;
 }
 
 /* Explicit Standard Text Selection Support for Clinical Cards */
@@ -139,6 +183,16 @@ body.ed-dark-mode ::-webkit-scrollbar-thumb:hover {
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 16px);
 }
+
 .pt-safe {
   padding-top: env(safe-area-inset-top, 16px);
+}
+
+/* Hide scrollbars cleanly for swipeable mobile preset rails */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

@@ -8,19 +8,21 @@ import {
   Copy,
   Download,
   Eye,
-  FileCode,
+  FileText,
+  MoreHorizontal,
   RefreshCw,
   ShieldAlert,
-  Zap,
+  Radio,
 } from 'lucide-react';
 import type { ConfirmedRecord, AmbulanceTelemetryEvent } from '../lib/types';
-import { formatTimeHHMMSS, exportSingleFHIRJson, buildFHIRMedicationAdministration } from '../lib/fhir';
+import { formatTimeHHMMSS, exportSingleFHIRJson } from '../lib/fhir';
 import {
   subscribeToHospitalFeed,
   acknowledgeEvent,
   createMockAmbulanceTransmission,
 } from '../lib/hospitalFeed';
-import { getAllRecords, saveRecord } from '../lib/db';
+import { getAllRecords, reconcileEntry, saveRecord } from '../lib/db';
+import { sortRecordsByHLC } from '../lib/hlc';
 
 interface HospitalDashboardProps {
   onSwitchToParamedic: () => void;
@@ -33,24 +35,29 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
   incomingAlert: initialAlert,
   onAcknowledgeAlert,
 }) => {
-  // Starts strictly empty unless an incoming alert was passed or simulated
   const [currentAlert, setCurrentAlert] = useState<AmbulanceTelemetryEvent | null>(initialAlert || null);
   const [isFlashing, setIsFlashing] = useState<boolean>(Boolean(initialAlert));
   const [soundEnabled, setSoundEnabled] = useState(false);
-  const [showDemoTools, setShowDemoTools] = useState(false);
+  const [showSampleMenu, setShowSampleMenu] = useState(false);
   const [records, setRecords] = useState<ConfirmedRecord[]>([]);
-  const [showRawFHIR, setShowRawFHIR] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const [copiedToast, setCopiedToast] = useState(false);
   const [currentTime, setCurrentTime] = useState(() => new Date());
   const [selectedRecordForDetail, setSelectedRecordForDetail] = useState<ConfirmedRecord | null>(null);
 
   const audioContextRef = useRef<AudioContext | null>(null);
+  const soundEnabledRef = useRef(soundEnabled);
 
-  // Play synthetic emergency alert tone (Web Audio API)
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
   const playAlertSound = () => {
-    if (!soundEnabled) return;
+    if (!soundEnabledRef.current) return;
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       if (!audioContextRef.current) {
         audioContextRef.current = new AudioCtx();
@@ -60,7 +67,6 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         ctx.resume();
       }
 
-      // Two-tone medical monitor chirp (880Hz then 1174Hz)
       const now = ctx.currentTime;
       const osc1 = ctx.createOscillator();
       const gain1 = ctx.createGain();
@@ -75,23 +81,21 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
       osc1.start(now);
       osc1.stop(now + 0.35);
     } catch {
-      // Audio policy catch
+      // ignore autoplay restriction
     }
   };
 
-  // Keep digital clock ticking
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // Fetch all existing verified records from local DB
   const refreshRecords = async () => {
     try {
       const data = await getAllRecords();
       setRecords(data);
     } catch (e) {
-      console.warn('Failed to fetch records in hospital monitor:', e);
+      console.warn('Failed to fetch records in ED board:', e);
     }
   };
 
@@ -99,7 +103,6 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
     refreshRecords();
   }, []);
 
-  // Synchronize with incoming alert passed from Paramedic View
   useEffect(() => {
     if (initialAlert) {
       setCurrentAlert(initialAlert);
@@ -110,7 +113,6 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
     }
   }, [initialAlert]);
 
-  // Subscribe to live hospital telemetry feed (cross-tab broadcasts)
   useEffect(() => {
     const unsubscribe = subscribeToHospitalFeed((event) => {
       setCurrentAlert(event);
@@ -120,45 +122,79 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
     });
 
     return () => unsubscribe();
-  }, [soundEnabled]);
+  }, []);
 
-  // Accept & Reconcile: Appends incoming alert to run-sheet stream with "✓ ED Reconciled" badge
+  const activeAlertRecord = currentAlert?.record;
+
   const handleAcceptAndReconcile = async () => {
     if (!currentAlert || !activeAlertRecord) return;
-    const reconciledRecord: ConfirmedRecord = {
+    const nowIso = new Date().toISOString();
+    const candidateRecord: ConfirmedRecord = {
       ...activeAlertRecord,
+      edReconciled: true,
       isReconciled: true,
-      reconciledAt: new Date().toISOString(),
+      reconciledAt: activeAlertRecord.reconciledAt || nowIso,
+      syncStatus: 'SYNCED',
     };
 
-    // 1. Clear alert from active top area
     acknowledgeEvent(currentAlert.id);
     setCurrentAlert(null);
     setIsFlashing(false);
     onAcknowledgeAlert?.();
 
-    // 2. Persist to DB without duplicate broadcast
+    let savedRecord = candidateRecord;
     try {
-      await saveRecord(reconciledRecord, false);
+      const reconciled = await reconcileEntry(candidateRecord);
+      savedRecord = reconciled || (await saveRecord(candidateRecord, false));
     } catch (e) {
-      console.warn('Failed saving reconciled record to DB:', e);
+      console.warn('Failed saving reconciled record:', e);
     }
 
-    // 3. Immediately append/update into run-sheet stream
     setRecords((prev) => {
-      const exists = prev.some((r) => r.id === reconciledRecord.id);
-      if (exists) {
-        return prev.map((r) => (r.id === reconciledRecord.id ? reconciledRecord : r));
-      } else {
-        return [reconciledRecord, ...prev];
-      }
+      const exists = prev.some(
+        (r) => r.id === savedRecord.id || (savedRecord.eventId && r.eventId === savedRecord.eventId)
+      );
+      const next = exists
+        ? prev.map((r) =>
+            r.id === savedRecord.id || (savedRecord.eventId && r.eventId === savedRecord.eventId)
+              ? savedRecord
+              : r
+          )
+        : [savedRecord, ...prev];
+      return sortRecordsByHLC(next, 'desc');
     });
+
+    await refreshRecords();
   };
 
-  // Copy FHIR JSON
-  const handleCopyFHIR = async (fhirData: any) => {
+  const handleReconcileLogRow = async (rec: ConfirmedRecord) => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(fhirData, null, 2));
+      await reconcileEntry(rec);
+      if (
+        currentAlert?.record &&
+        (currentAlert.record.id === rec.id ||
+          (rec.eventId && currentAlert.record.eventId === rec.eventId))
+      ) {
+        acknowledgeEvent(currentAlert.id);
+        setCurrentAlert(null);
+        setIsFlashing(false);
+        onAcknowledgeAlert?.();
+      }
+      await refreshRecords();
+    } catch (e) {
+      console.warn('Failed reconciling entry:', e);
+    }
+  };
+
+  const handleCopySummary = async (rec: ConfirmedRecord) => {
+    const dosePart = rec.unit !== 'N/A' ? ` ${rec.dose} ${rec.unit}` : '';
+    const routePart = rec.route && rec.route !== 'N/A' ? ` ${rec.route}` : '';
+    const extraPart = rec.additionalDetails ? ` | Details: ${rec.additionalDetails}` : '';
+    const line = rec.isProcedure
+      ? `${formatTimeHHMMSS(rec.administeredAt)} - ${rec.procedureName || rec.drug} (${rec.reason}) | Note: "${rec.rawText}"${extraPart}`
+      : `${formatTimeHHMMSS(rec.administeredAt)} - ${rec.drug}${dosePart}${routePart} (${rec.reason}) | Note: "${rec.rawText}"${extraPart}`;
+    try {
+      await navigator.clipboard.writeText(line);
       setCopiedToast(true);
       setTimeout(() => setCopiedToast(false), 2500);
     } catch {
@@ -166,7 +202,6 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
     }
   };
 
-  // Simulate an ambulance transmission
   const handleSimulate = (type: 'seizure' | 'anaphylaxis' | 'cardiac_arrest' | 'cpr') => {
     const event = createMockAmbulanceTransmission(type);
     setCurrentAlert(event);
@@ -175,452 +210,473 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
     refreshRecords();
   };
 
-  const activeAlertRecord = currentAlert?.record;
-  const activeAlertFHIR =
-    currentAlert?.fhirJson || (activeAlertRecord ? buildFHIRMedicationAdministration(activeAlertRecord) : null);
-
   return (
-    <div className="bg-[#0B1120] text-slate-100 min-h-[calc(100vh-65px)] pb-24 font-sans telemetry-grid select-text">
-      {/* CLINICAL MONITOR TOP TELEMETRY BAR */}
-      <div className="border-b border-slate-800 bg-[#070D18]/90 backdrop-blur-md sticky top-[61px] z-20 px-4 sm:px-6 py-3 select-text">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_10px_#10B981]" />
+    <div className="bg-[#06090F] text-slate-100 min-h-[calc(100vh-3.5rem)] sm:min-h-[calc(100vh-4rem)] pb-28 font-sans telemetry-grid select-text">
+      {/* ED RECEIVING SUB-HEADER */}
+      <div className="border-b border-white/[0.08] bg-[#080D16]/90 backdrop-blur-xl sticky top-14 sm:top-16 z-20 px-3.5 sm:px-6 lg:px-8 py-3 select-text">
+        <div className="max-w-[1380px] mx-auto flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <span className="relative flex h-2.5 w-2.5 sm:h-3 sm:w-3 flex-shrink-0">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 sm:h-3 sm:w-3 bg-emerald-500 shadow-[0_0_12px_#10B981]" />
+            </span>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-mono text-xs font-bold tracking-widest text-emerald-400 uppercase">
-                  ED Resuscitation Bay 1 · Inbound Telemetry Link
+                <span className="font-display text-xs sm:text-sm font-bold tracking-wide text-emerald-300 uppercase">
+                  Trauma Bay 1 · ED Receiving
                 </span>
-                <span className="bg-emerald-950 text-emerald-300 border border-emerald-700/60 text-[10px] font-mono px-2 py-0.5 rounded">
-                  CHANNEL AMB-04 · LIVE
+                <span className="hidden xs:inline-flex bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold px-2 py-0.5 rounded-full">
+                  Active
                 </span>
               </div>
-              <div className="text-xs text-slate-400 font-mono mt-0.5">
-                System Time:{' '}
-                <span className="text-slate-200 font-bold">{currentTime.toLocaleTimeString()}</span> · Date:{' '}
-                <span className="text-slate-200">{currentTime.toLocaleDateString()}</span>
+              <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
+                {currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} ·{' '}
+                {currentTime.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-            {/* Audio Alarm Toggle */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            {/* Chime Toggle */}
             <button
               onClick={() => {
-                setSoundEnabled(!soundEnabled);
-                if (!soundEnabled) playAlertSound();
+                const next = !soundEnabled;
+                setSoundEnabled(next);
+                soundEnabledRef.current = next;
+                if (next) playAlertSound();
               }}
-              title={soundEnabled ? 'Emergency Chime Enabled' : 'Emergency Chime Muted'}
-              className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold flex items-center gap-1.5 transition-all border min-h-[38px] ${
+              title={soundEnabled ? 'Alert Chime On' : 'Alert Chime Muted'}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all border min-h-[36px] active:scale-95 ${
                 soundEnabled
-                  ? 'bg-amber-950/80 text-amber-300 border-amber-600 shadow-[0_0_12px_rgba(245,158,11,0.3)]'
-                  : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                  : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-200'
               }`}
             >
               {soundEnabled ? <Bell className="w-3.5 h-3.5 text-amber-400" /> : <BellOff className="w-3.5 h-3.5" />}
-              <span>{soundEnabled ? 'Audio: ON' : 'Audio: MUTED'}</span>
+              <span className="hidden sm:inline">{soundEnabled ? 'Chime On' : 'Muted'}</span>
             </button>
 
-            {/* Quick Refresh */}
+            {/* Refresh */}
             <button
               onClick={refreshRecords}
-              className="p-2 rounded-lg bg-slate-900 text-slate-400 hover:text-white border border-slate-800 transition-all min-h-[38px] min-w-[38px] flex items-center justify-center"
-              title="Refresh Telemetry Log"
+              className="p-2 rounded-xl bg-white/[0.04] text-slate-400 hover:text-white border border-white/[0.08] hover:bg-white/[0.08] transition-all min-h-[36px] min-w-[36px] flex items-center justify-center active:scale-95"
+              title="Refresh Handover Board"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
 
-            {/* Collapsible Demo Tools Dropdown (Moved from main screen to header per Requirement 4) */}
+            {/* Discreet Sample Handover Overflow Menu (Hidden clutter) */}
             <div className="relative">
               <button
                 id="btn-demo-tools-dropdown"
-                onClick={() => setShowDemoTools(!showDemoTools)}
-                className="px-3 py-1.5 rounded-lg text-xs font-mono font-semibold flex items-center gap-1.5 transition-all border min-h-[38px] bg-slate-900 text-teal-300 border-teal-800/80 hover:bg-teal-950/60"
-                title="Simulate Inbound Transmission"
+                onClick={() => setShowSampleMenu(!showSampleMenu)}
+                aria-label="Sample Handover Cases"
+                className="p-2 rounded-xl bg-white/[0.04] text-slate-400 hover:text-teal-300 border border-white/[0.08] hover:bg-white/[0.08] transition-all min-h-[36px] min-w-[36px] flex items-center justify-center active:scale-95"
+                title="Preview Sample Handover"
               >
-                <Zap className="w-3.5 h-3.5 text-teal-400" />
-                <span>Demo Tools ▾</span>
+                <MoreHorizontal className="w-4 h-4" />
               </button>
 
-              {showDemoTools && (
-                <div className="absolute right-0 mt-2 w-64 bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl p-2 z-50 space-y-1 backdrop-blur-md animate-in fade-in zoom-in-95">
-                  <div className="text-[10px] font-mono text-slate-400 uppercase tracking-wider px-2 py-1 border-b border-slate-800">
-                    Trigger Inbound Telemetry
+              {showSampleMenu && (
+                <div className="absolute right-0 mt-2 w-60 bg-[#0D1422]/95 border border-white/[0.12] rounded-2xl shadow-2xl p-2 z-50 space-y-1 backdrop-blur-xl animate-in fade-in zoom-in-95">
+                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2.5 py-1.5 border-b border-white/[0.08]">
+                    Preview Inbound Case
                   </div>
                   <button
                     id="simulate-cpr-btn"
                     onClick={() => {
                       handleSimulate('cpr');
-                      setShowDemoTools(false);
+                      setShowSampleMenu(false);
                     }}
-                    className="w-full text-left px-2.5 py-2 text-xs font-mono font-semibold rounded-lg hover:bg-cyan-950 text-cyan-300 border border-transparent hover:border-cyan-800/60 transition-all flex items-center gap-2"
+                    className="w-full text-left px-2.5 py-2 text-xs font-semibold rounded-xl hover:bg-cyan-500/15 text-cyan-300 transition-all flex items-center gap-2"
                   >
                     <Activity className="w-3.5 h-3.5 text-cyan-400" />
-                    Simulate CPR (Procedure)
+                    CPR Resuscitation
                   </button>
                   <button
                     id="simulate-midazolam-btn"
                     onClick={() => {
                       handleSimulate('seizure');
-                      setShowDemoTools(false);
+                      setShowSampleMenu(false);
                     }}
-                    className="w-full text-left px-2.5 py-2 text-xs font-mono font-semibold rounded-lg hover:bg-teal-950 text-teal-300 border border-transparent hover:border-teal-800/60 transition-all flex items-center gap-2"
+                    className="w-full text-left px-2.5 py-2 text-xs font-semibold rounded-xl hover:bg-teal-500/15 text-teal-300 transition-all flex items-center gap-2"
                   >
-                    <Zap className="w-3.5 h-3.5 text-teal-400" />
-                    Simulate Midazolam (Seizure)
+                    <span className="w-2 h-2 rounded-full bg-teal-400" />
+                    Midazolam · Seizure
                   </button>
                   <button
                     id="simulate-anaphylaxis-btn"
                     onClick={() => {
                       handleSimulate('anaphylaxis');
-                      setShowDemoTools(false);
+                      setShowSampleMenu(false);
                     }}
-                    className="w-full text-left px-2.5 py-2 text-xs font-mono font-semibold rounded-lg hover:bg-amber-950 text-amber-300 border border-transparent hover:border-amber-800/60 transition-all flex items-center gap-2"
+                    className="w-full text-left px-2.5 py-2 text-xs font-semibold rounded-xl hover:bg-amber-500/15 text-amber-300 transition-all flex items-center gap-2"
                   >
-                    <Zap className="w-3.5 h-3.5 text-amber-400" />
-                    Simulate Anaphylaxis Epi
+                    <span className="w-2 h-2 rounded-full bg-amber-400" />
+                    Epinephrine · Anaphylaxis
                   </button>
                   <button
                     id="simulate-cardiac-btn"
                     onClick={() => {
                       handleSimulate('cardiac_arrest');
-                      setShowDemoTools(false);
+                      setShowSampleMenu(false);
                     }}
-                    className="w-full text-left px-2.5 py-2 text-xs font-mono font-semibold rounded-lg hover:bg-rose-950 text-rose-300 border border-transparent hover:border-rose-800/60 transition-all flex items-center gap-2"
+                    className="w-full text-left px-2.5 py-2 text-xs font-semibold rounded-xl hover:bg-rose-500/15 text-rose-300 transition-all flex items-center gap-2"
                   >
-                    <Zap className="w-3.5 h-3.5 text-rose-400" />
-                    Simulate Cardiac Arrest
+                    <span className="w-2 h-2 rounded-full bg-rose-400" />
+                    Epinephrine · Cardiac Arrest
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Tiny quick-access outline buttons on wide screens */}
-            <div className="hidden xl:flex items-center gap-1.5">
-              <button
-                onClick={() => handleSimulate('cpr')}
-                className="px-2 py-1 text-[11px] font-mono text-cyan-400/90 hover:text-cyan-200 border border-cyan-800/60 hover:bg-cyan-950/40 rounded transition-all min-h-[34px]"
-                title="Quick trigger CPR transmission"
-              >
-                +CPR
-              </button>
-              <button
-                onClick={() => handleSimulate('seizure')}
-                className="px-2 py-1 text-[11px] font-mono text-teal-400/90 hover:text-teal-200 border border-teal-800/60 hover:bg-teal-950/40 rounded transition-all min-h-[34px]"
-                title="Quick trigger Midazolam transmission"
-              >
-                +Midazolam
-              </button>
-              <button
-                onClick={() => handleSimulate('anaphylaxis')}
-                className="px-2 py-1 text-[11px] font-mono text-amber-400/90 hover:text-amber-200 border border-amber-800/60 hover:bg-amber-950/40 rounded transition-all min-h-[34px]"
-                title="Quick trigger Epi transmission"
-              >
-                +Epi
-              </button>
-            </div>
-
-            {/* Switch to Paramedic View */}
+            {/* Switch back to Paramedic */}
             <button
               onClick={onSwitchToParamedic}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-teal-600 hover:bg-teal-500 text-white shadow-md shadow-teal-900/40 transition-all flex items-center gap-1.5 min-h-[38px]"
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-teal-600 to-teal-500 hover:from-teal-500 hover:to-emerald-500 text-white shadow-md shadow-teal-950/50 transition-all flex items-center gap-1.5 min-h-[36px] active:scale-95"
             >
-              <span>Paramedic Field View</span>
+              <span className="hidden sm:inline">Paramedic View</span>
+              <span className="sm:hidden">Medic</span>
             </button>
           </div>
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 select-text">
-        {/* FLASHING "INCOMING AMBULANCE UPDATE" CARD - ONLY RENDERS ON SIMULATION OR PARAMEDIC SUBMISSION */}
+      <div className="max-w-[1380px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-5 sm:space-y-6 select-text">
+        {/* INCOMING AMBULANCE HANDOVER CARD */}
         {currentAlert && activeAlertRecord ? (
           <section
             id="incoming-ambulance-card"
-            className={`rounded-2xl transition-all duration-300 overflow-hidden relative select-text ${
+            className={`rounded-3xl transition-all duration-300 overflow-hidden relative select-text ${
               isFlashing
-                ? 'bg-gradient-to-br from-amber-950/40 via-slate-900 to-[#0A101D] border-2 animate-hospital-beacon'
-                : 'bg-slate-900/90 border border-slate-700/80 shadow-xl'
+                ? 'ed-panel border-2 animate-hospital-beacon'
+                : 'ed-panel border border-white/[0.1]'
             }`}
           >
-            {/* Top emergency flashing banner */}
+            {/* Priority Handover Banner */}
             <div
-              className={`px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 border-b select-text ${
+              className={`px-4 sm:px-7 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b select-text ${
                 isFlashing
-                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
-                  : 'bg-slate-800/60 border-slate-700 text-slate-300'
+                  ? 'bg-gradient-to-r from-amber-500/15 via-rose-500/10 to-transparent border-amber-500/30 text-amber-200'
+                  : 'bg-white/[0.03] border-white/[0.08] text-slate-200'
               }`}
             >
-              <div className="flex items-center gap-2.5 flex-wrap select-text">
-                <span
-                  className={`w-3 h-3 rounded-full ${
-                    isFlashing ? 'bg-amber-400 animate-ping' : 'bg-emerald-400'
-                  }`}
-                />
+              <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap select-text">
+                <span className="relative flex h-3 w-3">
+                  {isFlashing && (
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+                  )}
+                  <span
+                    className={`relative inline-flex rounded-full h-3 w-3 ${
+                      isFlashing ? 'bg-amber-400' : 'bg-emerald-400'
+                    }`}
+                  />
+                </span>
                 <div className="flex items-center gap-2 select-text">
-                  <ShieldAlert className={`w-5 h-5 ${isFlashing ? 'text-amber-400 animate-bounce' : 'text-teal-400'}`} />
-                  <h2 className="text-sm sm:text-base font-bold tracking-wider uppercase font-mono select-text">
-                    {isFlashing ? '🚨 INCOMING AMBULANCE UPDATE' : 'Ambulance Transmission Received'}
+                  <ShieldAlert className={`w-5 h-5 ${isFlashing ? 'text-amber-400' : 'text-teal-400'}`} />
+                  <h2 className="font-display text-sm sm:text-base font-bold tracking-wide uppercase select-text">
+                    {isFlashing ? 'Incoming EMS Handover' : 'EMS Handover Received'}
                   </h2>
                 </div>
                 {isFlashing && (
-                  <span className="bg-amber-400 text-amber-950 font-black text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full font-mono animate-flash-text">
-                    CRITICAL HANDOVER
+                  <span className="bg-amber-400 text-slate-950 font-black text-[10px] uppercase tracking-wider px-2.5 py-0.5 rounded-full animate-flash-text">
+                    Critical Priority
                   </span>
                 )}
               </div>
 
-              <div className="flex items-center gap-3">
-                <span className="font-mono text-xs text-slate-300 select-text">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3">
+                <span className="font-mono text-xs text-slate-300 tabular-nums select-text">
                   Received:{' '}
                   <span className="text-amber-300 font-bold select-text">
                     {formatTimeHHMMSS(currentAlert.receivedAt)}
                   </span>
                 </span>
-                {/* DUAL-HANDOVER FEATURE: ACCEPT & RECONCILE BUTTON */}
                 <button
                   id="btn-accept-reconcile"
                   onClick={handleAcceptAndReconcile}
-                  className="px-4 py-2 bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-400 hover:to-emerald-400 text-slate-950 text-xs font-black font-mono uppercase tracking-wider rounded-xl transition-all shadow-lg shadow-teal-500/30 active:scale-95 flex items-center gap-1.5 min-h-[38px] ring-2 ring-emerald-400/50 cursor-pointer"
-                  title="Dual-Handshake: Accept and reconcile alert with hospital ED stream"
+                  className="w-full sm:w-auto px-5 py-2.5 bg-gradient-to-r from-teal-400 to-emerald-400 hover:from-teal-300 hover:to-emerald-300 text-slate-950 text-xs font-black uppercase tracking-wider rounded-xl transition-all shadow-lg shadow-emerald-500/25 active:scale-95 flex items-center justify-center gap-1.5 min-h-[42px] cursor-pointer"
                 >
-                  <CheckCircle2 className="w-4 h-4 text-slate-950 stroke-[3]" />
+                  <CheckCircle2 className="w-4 h-4 text-slate-950 stroke-[2.75]" />
                   <span>ACCEPT & RECONCILE</span>
                 </button>
               </div>
             </div>
 
-            {/* Structured Telemetry Body */}
-            <div className="p-5 sm:p-6 space-y-5 select-text">
-              {/* Unit & Metadata Strip (HLC Ordering, No Hash) */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-4 font-mono text-xs select-text">
+            {/* Clinical Handover Body */}
+            <div className="p-4 sm:p-7 space-y-4 sm:space-y-5 select-text">
+              {/* Arrival Meta Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-black/40 border border-white/[0.08] rounded-2xl p-3.5 sm:p-4 text-xs select-text">
                 <div>
-                  <span className="text-slate-500 block text-[10px] uppercase">Unit Call Sign</span>
-                  <span className="text-teal-400 font-bold text-sm select-text">MEDIC-04 (ALS Crew)</span>
+                  <span className="text-slate-400 block text-[10px] uppercase tracking-wider mb-0.5">
+                    Responding Unit
+                  </span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-teal-300 font-bold text-sm select-text">MEDIC-04 · ALS</span>
+                    {activeAlertRecord.patientLabel && (
+                      <span className="text-[10px] font-bold bg-white/[0.08] text-slate-200 px-2 py-0.5 rounded-full border border-white/[0.12]">
+                        {activeAlertRecord.patientLabel}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div>
-                  <span className="text-slate-500 block text-[10px] uppercase">Administered Time</span>
-                  <span className="text-slate-200 font-bold text-sm select-text">
+                  <span className="text-slate-400 block text-[10px] uppercase tracking-wider mb-0.5">
+                    Given At
+                  </span>
+                  <span className="text-slate-100 font-bold font-mono text-sm tabular-nums select-text">
                     {formatTimeHHMMSS(activeAlertRecord.administeredAt)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block text-[10px] uppercase">ETA to Trauma Bay</span>
-                  <span className="text-amber-400 font-bold text-sm select-text">~4 MINS (INBOUND)</span>
+                  <span className="text-slate-400 block text-[10px] uppercase tracking-wider mb-0.5">
+                    Est. Arrival
+                  </span>
+                  <span className="text-amber-300 font-bold text-sm tabular-nums select-text">
+                    ~4 mins
+                  </span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block text-[10px] uppercase">Event Ordering</span>
-                  <span className="text-emerald-400 font-bold text-sm flex items-center gap-1 select-text">
+                  <span className="text-slate-400 block text-[10px] uppercase tracking-wider mb-0.5">
+                    Crew Status
+                  </span>
+                  <span className="text-emerald-300 font-bold text-sm flex items-center gap-1.5 select-text">
                     <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                    ✓ Secure Sync
+                    Verified Crew Entry
                   </span>
                 </div>
               </div>
 
-              {/* High-Contrast Clinical Telemetry Readings */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 select-text">
+              {/* 3 Clinical Readout Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-4 select-text">
                 {activeAlertRecord.isProcedure ? (
                   <>
-                    {/* Clinical Procedure Tile */}
-                    <div className="bg-cyan-950/30 border-2 border-cyan-500/50 rounded-xl p-4 shadow-[0_0_20px_rgba(6,182,212,0.15)] select-text">
-                      <div className="flex items-center justify-between text-xs font-mono text-cyan-300 uppercase mb-1">
-                        <span>1. Clinical Procedure</span>
-                        <span className="bg-cyan-900/80 text-cyan-300 text-[10px] px-1.5 py-0.5 rounded font-bold">
-                          SNOMED CT
-                        </span>
-                      </div>
-                      <div className="text-2xl sm:text-3xl font-black text-cyan-300 font-sans tracking-tight select-text">
+                    <div className="bg-cyan-500/[0.08] border border-cyan-400/40 rounded-2xl p-4 sm:p-5 select-text">
+                      <span className="text-[11px] font-bold text-cyan-300 uppercase tracking-wider block mb-1.5">
+                        Intervention Performed
+                      </span>
+                      <div className="font-display text-xl sm:text-2xl font-extrabold text-cyan-100 tracking-tight select-text">
                         {activeAlertRecord.procedureName || activeAlertRecord.drug}
                       </div>
-                      <div className="text-xs text-cyan-400/80 font-mono mt-1">
-                        High-acuity prehospital intervention
+                      <div className="text-xs text-cyan-300/80 mt-1">
+                        Prehospital emergency intervention
                       </div>
                     </div>
 
-                    {/* Status Tile */}
-                    <div className="bg-emerald-950/30 border-2 border-emerald-500/50 rounded-xl p-4 shadow-[0_0_20px_rgba(16,185,129,0.15)] select-text">
-                      <div className="flex items-center justify-between text-xs font-mono text-emerald-300 uppercase mb-1">
-                        <span>2. Intervention Status</span>
-                        <span className="bg-emerald-900/80 text-emerald-300 text-[10px] px-1.5 py-0.5 rounded font-bold">
-                          Verified
-                        </span>
+                    <div className="bg-emerald-500/[0.08] border border-emerald-400/40 rounded-2xl p-4 sm:p-5 select-text">
+                      <span className="text-[11px] font-bold text-emerald-300 uppercase tracking-wider block mb-1.5">
+                        Status
+                      </span>
+                      <div className="font-display text-xl sm:text-2xl font-extrabold text-emerald-200 tracking-tight select-text">
+                        Active Resuscitation
                       </div>
-                      <div className="text-2xl sm:text-3xl font-black text-emerald-300 font-mono tracking-tight select-text">
-                        ACTIVE · UNBLOCKED
-                      </div>
-                      <div className="text-xs text-emerald-400/80 font-mono mt-1">
-                        Immediate resuscitation in progress
+                      <div className="text-xs text-emerald-300/80 mt-1">
+                        In progress prior to ED arrival
                       </div>
                     </div>
 
-                    {/* Indication Tile */}
-                    <div className="bg-purple-950/30 border-2 border-purple-500/50 rounded-xl p-4 shadow-[0_0_20px_rgba(168,85,247,0.15)] select-text">
-                      <div className="flex items-center justify-between text-xs font-mono text-purple-300 uppercase mb-1">
-                        <span>3. Clinical Indication</span>
-                        <span className="bg-purple-900/80 text-purple-300 text-[10px] px-1.5 py-0.5 rounded font-bold">
-                          Protocol Match
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black text-purple-300 font-sans capitalize select-text">
+                    <div className="bg-violet-500/[0.08] border border-violet-400/40 rounded-2xl p-4 sm:p-5 select-text">
+                      <span className="text-[11px] font-bold text-violet-300 uppercase tracking-wider block mb-1.5">
+                        Clinical Indication
+                      </span>
+                      <div className="font-display text-xl sm:text-2xl font-extrabold text-violet-100 capitalize select-text">
                         {activeAlertRecord.reason || 'Cardiac Arrest'}
                       </div>
-                      <div className="text-xs text-purple-400 font-mono mt-1">
-                        Protocol: Advanced Resuscitation
+                      <div className="text-xs text-violet-300/80 mt-1">
+                        Priority resuscitation bay prep
                       </div>
                     </div>
                   </>
                 ) : (
                   <>
-                    {/* Medication / Drug */}
-                    <div className="bg-teal-950/30 border-2 border-teal-500/50 rounded-xl p-4 shadow-[0_0_20px_rgba(20,184,166,0.15)] select-text">
-                      <div className="flex items-center justify-between text-xs font-mono text-teal-300 uppercase mb-1">
-                        <span>1. Medication (Drug)</span>
-                        <span className="bg-teal-900/80 text-teal-300 text-[10px] px-1.5 py-0.5 rounded font-bold">
-                          RxNorm
-                        </span>
-                      </div>
-                      <div className="text-2xl sm:text-3xl font-black text-teal-300 font-sans tracking-tight select-text">
+                    <div className="bg-teal-500/[0.08] border border-teal-400/40 rounded-2xl p-4 sm:p-5 select-text">
+                      <span className="text-[11px] font-bold text-teal-300 uppercase tracking-wider block mb-1.5">
+                        Medication Administered
+                      </span>
+                      <div className="font-display text-2xl sm:text-3xl font-extrabold text-teal-100 tracking-tight select-text">
                         {activeAlertRecord.drug}
                       </div>
-                      <div className="text-xs text-teal-400/80 font-mono mt-1">
-                        Standard prehospital formulation
+                      <div className="text-xs text-teal-300/80 mt-1">
+                        Verified by responding crew
                       </div>
                     </div>
 
-                    {/* Dose & Unit */}
-                    <div className="bg-sky-950/30 border-2 border-sky-500/50 rounded-xl p-4 shadow-[0_0_20px_rgba(14,165,233,0.15)] select-text">
-                      <div className="flex items-center justify-between text-xs font-mono text-sky-300 uppercase mb-1">
-                        <span>2. Administered Dose</span>
-                        <span className="bg-sky-900/80 text-sky-300 text-[10px] px-1.5 py-0.5 rounded font-bold">
-                          Confirmed
-                        </span>
+                    <div className="bg-sky-500/[0.08] border border-sky-400/40 rounded-2xl p-4 sm:p-5 select-text">
+                      <span className="text-[11px] font-bold text-sky-300 uppercase tracking-wider block mb-1.5">
+                        Dose Given
+                      </span>
+                      <div className="font-display text-2xl sm:text-3xl font-extrabold text-sky-100 font-mono tabular-nums tracking-tight select-text">
+                        {activeAlertRecord.unit === 'N/A' ? (
+                          <span className="font-sans text-xl text-sky-200">Standard</span>
+                        ) : (
+                          <>
+                            {activeAlertRecord.dose}{' '}
+                            <span className="text-lg text-sky-300 font-sans font-bold select-text">
+                              {activeAlertRecord.unit}
+                            </span>
+                          </>
+                        )}
                       </div>
-                      <div className="text-2xl sm:text-3xl font-black text-sky-300 font-mono tracking-tight select-text">
-                        {activeAlertRecord.dose}{' '}
-                        <span className="text-lg text-sky-400 font-sans font-bold select-text">{activeAlertRecord.unit}</span>
-                      </div>
-                      <div className="text-xs text-sky-400/80 font-mono mt-1">
-                        Single administration verified
+                      <div className="text-xs text-sky-300/80 mt-1">
+                        Single field administration
                       </div>
                     </div>
 
-                    {/* Route & Reason */}
-                    <div className="bg-purple-950/30 border-2 border-purple-500/50 rounded-xl p-4 shadow-[0_0_20px_rgba(168,85,247,0.15)] select-text">
-                      <div className="flex items-center justify-between text-xs font-mono text-purple-300 uppercase mb-1">
-                        <span>3. Route & Indication</span>
-                        <span className="bg-purple-900/80 text-purple-300 text-[10px] px-1.5 py-0.5 rounded font-bold">
-                          Protocol Match
-                        </span>
+                    <div className="bg-violet-500/[0.08] border border-violet-400/40 rounded-2xl p-4 sm:p-5 select-text">
+                      <span className="text-[11px] font-bold text-violet-300 uppercase tracking-wider block mb-1.5">
+                        Route & Indication
+                      </span>
+                      <div className="font-display text-2xl sm:text-3xl font-extrabold text-violet-100 capitalize select-text">
+                        {activeAlertRecord.route === 'N/A' ? 'Not Injected' : activeAlertRecord.route}
                       </div>
-                      <div className="text-xl sm:text-2xl font-black text-purple-300 font-sans capitalize select-text">
-                        {activeAlertRecord.route}
-                      </div>
-                      <div className="text-xs text-purple-400 font-mono mt-1 capitalize select-text">
-                        Indication: <span className="font-bold text-white select-text">{activeAlertRecord.reason}</span>
+                      <div className="text-xs text-violet-200/90 mt-1 capitalize select-text">
+                        For: <strong className="text-white select-text">{activeAlertRecord.reason}</strong>
                       </div>
                     </div>
                   </>
                 )}
               </div>
 
-              {/* Accurate Dynamic Paramedic Note Rendering with Standard Text Selection */}
-              <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 select-text">
-                <span className="text-xs font-mono text-slate-400 uppercase tracking-wider block mb-1.5 select-text">
-                  Original Paramedic Note (Scene Dictation):
-                </span>
-                <p className="text-sm font-sans italic text-slate-100 select-text leading-relaxed cursor-text selection:bg-teal-700 selection:text-white">
-                  "{activeAlertRecord.rawText || (activeAlertRecord.isProcedure ? `Procedure: ${activeAlertRecord.procedureName || activeAlertRecord.drug}` : `Administered ${activeAlertRecord.dose} ${activeAlertRecord.unit} ${activeAlertRecord.drug} via ${activeAlertRecord.route} for ${activeAlertRecord.reason}`)}"
-                </p>
-                <div className="text-xs font-mono text-slate-500 mt-2 select-text">
-                  Event Reference: <span className="text-teal-400 font-semibold select-text">{activeAlertRecord.id}</span>
+              {/* Selectable Original Paramedic Note & Other Details */}
+              <div className="bg-black/40 border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-3 select-text">
+                <div>
+                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5 select-text">
+                    Original Paramedic Note:
+                  </span>
+                  <p className="text-sm sm:text-base font-sans italic text-slate-100 select-text leading-relaxed cursor-text selection:bg-teal-700 selection:text-white">
+                    "
+                    {activeAlertRecord.rawText ||
+                      (activeAlertRecord.isProcedure
+                        ? `Procedure: ${activeAlertRecord.procedureName || activeAlertRecord.drug}`
+                        : `Administered${activeAlertRecord.unit !== 'N/A' ? ` ${activeAlertRecord.dose} ${activeAlertRecord.unit}` : ''} ${activeAlertRecord.drug}${activeAlertRecord.route !== 'N/A' ? ` via ${activeAlertRecord.route}` : ''} for ${activeAlertRecord.reason}`)}
+                    "
+                  </p>
                 </div>
+
+                {activeAlertRecord.additionalDetails && (
+                  <div className="pt-3 border-t border-white/[0.08] select-text">
+                    <span className="text-[11px] font-bold text-teal-300 uppercase tracking-wider block mb-1 select-text">
+                      Patient Response / Follow-Up Care:
+                    </span>
+                    <p className="text-sm text-teal-100 select-text leading-relaxed">
+                      {activeAlertRecord.additionalDetails}
+                    </p>
+                  </div>
+                )}
               </div>
 
-              {/* HL7 FHIR R4 STRUCTURED DATA SECTION */}
-              <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950 select-text">
-                <div className="bg-slate-900/90 px-4 py-2.5 flex items-center justify-between border-b border-slate-800 flex-wrap gap-2 select-text">
+              {/* Clean Clinical Handover Record Actions */}
+              <div className="border border-white/[0.08] rounded-2xl overflow-hidden bg-black/40 select-text">
+                <div className="bg-white/[0.03] px-4 py-3 flex items-center justify-between flex-wrap gap-2 select-text">
                   <div className="flex items-center gap-2 select-text">
-                    <FileCode className="w-4 h-4 text-emerald-400" />
-                    <span className="text-xs font-mono font-bold text-slate-200 uppercase tracking-wider select-text">
-                      HL7 FHIR R4 · {activeAlertRecord.isProcedure ? 'Procedure' : 'MedicationAdministration'} Resource
+                    <FileText className="w-4 h-4 text-teal-400" />
+                    <span className="text-xs font-bold text-slate-200 select-text">
+                      Patient Handover Record
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <button
-                      onClick={() => setShowRawFHIR(!showRawFHIR)}
-                      className="px-2.5 py-1 text-xs font-mono text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 transition-all flex items-center gap-1 min-h-[32px]"
+                      onClick={() => setShowDetails(!showDetails)}
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] rounded-lg border border-white/[0.1] transition-all flex items-center gap-1.5 min-h-[34px]"
                     >
-                      <Eye className="w-3 h-3 text-teal-400" />
-                      Toggle Data View
+                      <Eye className="w-3.5 h-3.5 text-teal-400" />
+                      {showDetails ? 'Hide Summary' : 'View Summary'}
                     </button>
                     <button
-                      onClick={() => handleCopyFHIR(activeAlertFHIR)}
-                      className="px-2.5 py-1 text-xs font-mono text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 transition-all flex items-center gap-1 min-h-[32px]"
+                      onClick={() => handleCopySummary(activeAlertRecord)}
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] rounded-lg border border-white/[0.1] transition-all flex items-center gap-1.5 min-h-[34px]"
                     >
-                      <Copy className="w-3 h-3 text-teal-400" />
-                      {copiedToast ? 'Copied!' : 'Copy FHIR'}
+                      <Copy className="w-3.5 h-3.5 text-teal-400" />
+                      {copiedToast ? 'Copied!' : 'Copy Note'}
                     </button>
                     <button
                       onClick={() => exportSingleFHIRJson(activeAlertRecord)}
-                      className="px-2.5 py-1 text-xs font-mono text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 transition-all flex items-center gap-1 min-h-[32px]"
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] rounded-lg border border-white/[0.1] transition-all flex items-center gap-1.5 min-h-[34px]"
                     >
-                      <Download className="w-3 h-3 text-teal-400" />
-                      Download
+                      <Download className="w-3.5 h-3.5 text-teal-400" />
+                      Export
                     </button>
                   </div>
                 </div>
 
-                {showRawFHIR && (
-                  <div className="p-4 overflow-x-auto max-h-80 text-xs font-mono text-emerald-300 bg-[#060A12] border-t border-slate-800/80 select-text">
-                    <pre className="select-text">{JSON.stringify(activeAlertFHIR, null, 2)}</pre>
+                {showDetails && (
+                  <div className="p-4 border-t border-white/[0.07] bg-[#04070D] grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-300 select-text">
+                    <div>
+                      <span className="text-slate-500 block text-[11px]">Unit & Crew</span>
+                      <span className="font-semibold text-slate-100">MEDIC-04 · ALS Rescue</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block text-[11px]">Administration Time</span>
+                      <span className="font-semibold text-slate-100 tabular-nums">
+                        {new Date(activeAlertRecord.administeredAt).toLocaleString()}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block text-[11px]">Treatment</span>
+                      <span className="font-semibold text-teal-300">
+                        {activeAlertRecord.isProcedure
+                          ? activeAlertRecord.procedureName || activeAlertRecord.drug
+                          : `${activeAlertRecord.drug}${activeAlertRecord.unit !== 'N/A' ? ` · ${activeAlertRecord.dose} ${activeAlertRecord.unit}` : ''}${activeAlertRecord.route !== 'N/A' ? ` (${activeAlertRecord.route})` : ''}`}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block text-[11px]">Indication</span>
+                      <span className="font-semibold capitalize text-slate-100">{activeAlertRecord.reason}</span>
+                    </div>
                   </div>
                 )}
               </div>
             </div>
           </section>
         ) : (
-          /* Empty State while waiting for ambulance updates */
-          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-8 sm:p-12 text-center space-y-4 select-text">
-            <div className="w-16 h-16 mx-auto rounded-full bg-slate-800/80 border border-slate-700 flex items-center justify-center text-teal-400 animate-pulse">
-              <Activity className="w-8 h-8" />
+          /* Clean Clinical Standby State */
+          <div className="ed-panel rounded-3xl p-8 sm:p-14 text-center space-y-5 select-text relative overflow-hidden">
+            <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+              <span className="absolute inset-0 rounded-full border border-teal-500/25 animate-ping" />
+              <span className="absolute inset-2 rounded-full border border-teal-400/20" />
+              <div className="relative w-14 h-14 rounded-2xl bg-teal-500/10 border border-teal-400/30 flex items-center justify-center text-teal-300 shadow-[0_0_24px_rgba(20,184,166,0.2)]">
+                <Radio className="w-7 h-7" />
+              </div>
             </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-200 font-mono uppercase tracking-wider select-text">
-                Monitoring Inbound Paramedic Telemetry
+              <h3 className="font-display text-base sm:text-lg font-bold text-slate-100 tracking-tight select-text">
+                Trauma Bay 1 Ready
               </h3>
-              <p className="text-sm text-slate-400 max-w-md mx-auto mt-1 select-text">
-                Channel AMB-04 online and monitoring. Whenever a medication or procedure is confirmed in the
-                Paramedic Field View (or via Demo Tools in the top bar), this resuscitation bay monitor will instantly flash and render the structured FHIR data.
+              <p className="text-xs sm:text-sm text-slate-400 max-w-md mx-auto mt-1.5 leading-relaxed select-text">
+                Treatments logged by inbound paramedic crews will appear here automatically prior to ambulance arrival.
               </p>
             </div>
-            <div className="pt-1 flex items-center justify-center gap-2">
-              <span className="inline-flex items-center gap-2 text-xs font-mono text-emerald-400 bg-emerald-950/60 border border-emerald-800/60 px-3 py-1.5 rounded-full">
+            <div className="pt-1 flex items-center justify-center">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-3.5 py-1.5 rounded-full">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                Radio Link Online · Awaiting Transmission
+                Monitoring Active · Standing By
               </span>
             </div>
           </div>
         )}
 
-        {/* VERIFIED MEDICATION LOG / INCOMING FEED */}
-        <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm space-y-4 select-text">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3 select-text">
+        {/* INBOUND TREATMENT LOG */}
+        <section className="ed-panel rounded-3xl p-4 sm:p-7 space-y-4 select-text">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5 select-text">
             <div>
-              <h3 className="text-base font-semibold text-slate-100 font-mono uppercase tracking-wider flex items-center gap-2 select-text">
-                <span>Inbound Paramedic Run-Sheet Stream</span>
-                <span className="text-xs bg-slate-800 text-teal-300 font-mono px-2 py-0.5 rounded-full border border-slate-700">
-                  {records.length} Verified
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h3 className="font-display text-sm sm:text-base font-bold text-slate-100 tracking-tight select-text">
+                  Inbound Treatment Log
+                </h3>
+                <span className="text-xs bg-teal-500/15 text-teal-300 font-bold tabular-nums px-2.5 py-0.5 rounded-full border border-teal-500/30">
+                  {records.length} Logged
                 </span>
-              </h3>
-              <p className="text-sm text-slate-400 mt-0.5 select-text">
-                Chronological list of all on-scene administrations confirmed by paramedics with secure clinical event ordering.
+              </div>
+              <p className="text-xs sm:text-sm text-slate-400 mt-0.5 select-text">
+                Prehospital medications and interventions reported by responding EMS crews.
               </p>
             </div>
           </div>
 
           {records.length === 0 ? (
-            <div className="text-center py-8 text-slate-500 font-mono text-xs select-text">
-              No verified records logged in the local offline database yet.
+            <div className="text-center py-8 text-slate-500 text-xs select-text">
+              No prehospital treatments recorded yet for this shift.
             </div>
           ) : (
             <div className="space-y-3 select-text">
@@ -629,88 +685,126 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
                 return (
                   <div
                     key={rec.id}
-                    className={`bg-slate-950/80 border rounded-xl p-4 transition-all select-text ${
+                    className={`bg-black/40 border rounded-2xl p-4 sm:p-5 transition-all select-text ${
                       isSelected
-                        ? 'border-teal-500 ring-1 ring-teal-500/40 bg-teal-950/20'
-                        : 'border-slate-800 hover:border-slate-700'
+                        ? 'border-teal-400/60 ring-1 ring-teal-500/30 bg-teal-950/20'
+                        : 'border-white/[0.08] hover:border-white/[0.16]'
                     }`}
                   >
                     <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 select-text">
                       <div className="flex items-start sm:items-center gap-3 select-text">
-                        <div className="w-9 h-9 rounded-lg bg-teal-950 border border-teal-800 text-teal-300 flex items-center justify-center font-mono font-bold text-xs flex-shrink-0 select-text">
+                        <div className="w-11 h-11 rounded-xl bg-teal-500/10 border border-teal-400/25 text-teal-300 flex items-center justify-center font-mono font-bold tabular-nums text-xs flex-shrink-0 select-text">
                           {formatTimeHHMMSS(rec.administeredAt).slice(0, 5)}
                         </div>
                         <div className="select-text">
                           <div className="flex items-center gap-2 flex-wrap select-text">
-                            <span className="text-base font-semibold text-slate-100 font-sans select-text">
+                            {(rec.patientLabel || rec.patientId) && (
+                              <span className="text-[11px] font-bold bg-white/[0.06] text-slate-200 border border-white/[0.12] px-2 py-0.5 rounded-full select-text">
+                                {rec.patientLabel || rec.patientId}
+                              </span>
+                            )}
+                            <span className="font-display text-base font-bold text-slate-100 select-text">
                               {rec.isProcedure ? (rec.procedureName || rec.drug) : rec.drug}
                             </span>
                             {rec.isProcedure ? (
-                              <span className="text-xs font-mono font-bold bg-cyan-950 text-cyan-300 border border-cyan-800 px-2 py-0.5 rounded select-text">
-                                PROCEDURE
+                              <span className="text-[11px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 px-2 py-0.5 rounded-full select-text">
+                                Procedure
                               </span>
                             ) : (
                               <>
-                                <span className="text-xs font-mono font-bold bg-sky-950 text-sky-300 border border-sky-800 px-2 py-0.5 rounded select-text">
-                                  {rec.dose} {rec.unit}
-                                </span>
-                                <span className="text-xs font-mono font-semibold bg-purple-950 text-purple-300 border border-purple-800 px-2 py-0.5 rounded select-text">
-                                  {rec.route}
-                                </span>
+                                {rec.unit !== 'N/A' && (
+                                  <span className="text-xs font-bold tabular-nums bg-sky-500/15 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded-full select-text">
+                                    {rec.dose} {rec.unit}
+                                  </span>
+                                )}
+                                {rec.route && rec.route !== 'N/A' && (
+                                  <span className="text-xs font-semibold bg-violet-500/15 text-violet-300 border border-violet-500/30 px-2 py-0.5 rounded-full uppercase select-text">
+                                    {rec.route}
+                                  </span>
+                                )}
                               </>
                             )}
                             <span className="text-xs text-slate-400 capitalize select-text">
-                              Indication: <strong className="text-slate-200 select-text">{rec.reason}</strong>
+                              For <strong className="text-slate-200 select-text">{rec.reason}</strong>
                             </span>
                           </div>
-                          <p className="text-xs text-slate-400 italic mt-0.5 font-sans line-clamp-1 select-text">
+                          <p className="text-xs text-slate-400 italic mt-1 font-sans line-clamp-1 select-text">
                             "{rec.rawText}"
                           </p>
+                          {rec.additionalDetails && (
+                            <p className="text-xs text-teal-300/90 mt-1 line-clamp-1 select-text">
+                              Note: {rec.additionalDetails}
+                            </p>
+                          )}
                         </div>
                       </div>
 
                       <div className="flex items-center gap-2 self-end sm:self-center flex-wrap">
-                        <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/80 border border-emerald-800 px-2 py-0.5 rounded flex items-center gap-1 select-text">
-                          <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                          ✓ Secure Sync
-                        </span>
-                        {/* DUAL-HANDOVER FEATURE: ✓ ED Reconciled Badge */}
-                        {rec.isReconciled && (
-                          <span className="text-[10px] font-mono text-teal-300 bg-teal-950 border border-teal-600 px-2 py-0.5 rounded flex items-center gap-1 select-text shadow-sm font-semibold animate-in fade-in">
+                        {(rec.edReconciled ?? rec.isReconciled) ? (
+                          <span className="text-[11px] text-slate-950 bg-gradient-to-r from-teal-400 to-emerald-400 px-2.5 py-0.5 rounded-full flex items-center gap-1 select-text font-bold animate-in fade-in shadow-sm">
                             ✓ ED Reconciled
                           </span>
+                        ) : (
+                          <>
+                            <span className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-0.5 rounded-full flex items-center gap-1 select-text font-semibold">
+                              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                              Logged
+                            </span>
+                            <button
+                              id={`btn-reconcile-row-${rec.id}`}
+                              onClick={() => handleReconcileLogRow(rec)}
+                              className="px-2.5 py-1 text-[11px] font-bold text-slate-950 bg-gradient-to-r from-teal-400 to-emerald-400 hover:from-teal-300 hover:to-emerald-300 rounded-xl transition-all shadow-sm min-h-[30px]"
+                            >
+                              Accept & Reconcile
+                            </button>
+                          </>
                         )}
                         <button
                           onClick={() => setSelectedRecordForDetail(isSelected ? null : rec)}
-                          className="px-2.5 py-1 text-xs font-mono text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded transition-all min-h-[32px]"
+                          className="px-3 py-1 text-xs font-semibold text-slate-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] rounded-xl transition-all min-h-[34px]"
                         >
-                          {isSelected ? 'Close' : 'View Data'}
+                          {isSelected ? 'Close' : 'Details'}
                         </button>
                       </div>
                     </div>
 
-                    {/* Inline FHIR inspection drawer */}
+                    {/* Clean Clinical Details Drawer */}
                     {isSelected && (
-                      <div className="mt-3 pt-3 border-t border-slate-800 text-xs font-mono space-y-2 select-text">
+                      <div className="mt-3.5 pt-3.5 border-t border-white/[0.08] text-xs space-y-2.5 select-text">
                         <div className="flex items-center justify-between text-slate-400 select-text">
-                          <span>Clinical Data Record:</span>
-                          <div className="flex items-center gap-2">
+                          <span className="font-semibold text-slate-300">Handover Note Details</span>
+                          <div className="flex items-center gap-3">
                             <button
-                              onClick={() => handleCopyFHIR(buildFHIRMedicationAdministration(rec))}
-                              className="text-teal-400 hover:underline flex items-center gap-1 min-h-[28px]"
+                              onClick={() => handleCopySummary(rec)}
+                              className="text-teal-300 hover:text-teal-200 hover:underline flex items-center gap-1 min-h-[28px]"
                             >
                               <Copy className="w-3 h-3" /> Copy
                             </button>
                             <button
                               onClick={() => exportSingleFHIRJson(rec)}
-                              className="text-teal-400 hover:underline flex items-center gap-1 min-h-[28px]"
+                              className="text-teal-300 hover:text-teal-200 hover:underline flex items-center gap-1 min-h-[28px]"
                             >
-                              <Download className="w-3 h-3" /> Download
+                              <Download className="w-3 h-3" /> Export
                             </button>
                           </div>
                         </div>
-                        <div className="bg-[#05080E] p-3 rounded-lg border border-slate-800/80 text-emerald-300 overflow-x-auto max-h-60 select-text">
-                          <pre className="select-text">{JSON.stringify(buildFHIRMedicationAdministration(rec), null, 2)}</pre>
+                        <div className="bg-[#04070D] p-3.5 rounded-xl border border-white/[0.07] grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-300 select-text">
+                          <div>
+                            <span className="text-slate-500 block text-[11px]">Crew Note</span>
+                            <span className="italic text-slate-100 select-text">"{rec.rawText}"</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block text-[11px]">Time Administered</span>
+                            <span className="text-slate-100 font-mono tabular-nums select-text">
+                              {new Date(rec.administeredAt).toLocaleString()}
+                            </span>
+                          </div>
+                          {rec.additionalDetails && (
+                            <div className="sm:col-span-2 pt-1.5 border-t border-white/[0.06]">
+                              <span className="text-teal-400 block text-[11px]">Other Details / Patient Response</span>
+                              <span className="text-slate-100 select-text">{rec.additionalDetails}</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}

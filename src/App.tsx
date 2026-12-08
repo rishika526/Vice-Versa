@@ -1,40 +1,61 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Header } from './components/Header';
 import { Navigation, type TabType } from './components/Navigation';
 import { CaptureTab } from './components/CaptureTab';
 import { RunSheetTab } from './components/RunSheetTab';
 import { HospitalDashboard } from './components/HospitalDashboard';
-import type { ConfirmedRecord, ViewMode, AmbulanceTelemetryEvent } from './lib/types';
-import { getAllRecords } from './lib/db';
+import type {
+  ConfirmedRecord,
+  ViewMode,
+  AmbulanceTelemetryEvent,
+  PatientEncounter,
+} from './lib/types';
+import {
+  createPatient,
+  ensureDefaultPatient,
+  getAllPatients,
+  getEntriesByPatient,
+  getPatientEntryCounts,
+  setActivePatientId as persistActivePatientId,
+} from './lib/db';
 import { subscribeToHospitalFeed } from './lib/hospitalFeed';
-import { buildFHIRMedicationAdministration } from './lib/fhir';
+import { buildFHIRMedicationAdministration, exportFHIRJson, formatRunSheetSummary } from './lib/fhir';
 
 export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('paramedic');
   const [activeTab, setActiveTab] = useState<TabType>('capture');
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [sidebarToast, setSidebarToast] = useState<string | null>(null);
+  const [patients, setPatients] = useState<PatientEncounter[]>([]);
+  const [activePatientId, setActivePatientId] = useState<string>('PAT-001');
+  const [patientEntryCounts, setPatientEntryCounts] = useState<Record<string, number>>({});
   const [records, setRecords] = useState<ConfirmedRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+
+  const activePatientIdRef = useRef(activePatientId);
+  useEffect(() => {
+    activePatientIdRef.current = activePatientId;
+  }, [activePatientId]);
 
   // Hospital ED View incoming alert state: strictly empty on initial mount
   const [incomingAlert, setIncomingAlert] = useState<AmbulanceTelemetryEvent | null>(null);
   const [hasUnreadAlert, setHasUnreadAlert] = useState(false);
 
-  // Clear any stale cached incoming alert on initial application mount
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem('f2r_incoming_ambulance_update');
-      } catch {
-        // ignore
-      }
-    }
-  }, []);
-
-  // Load records from IndexedDB
-  const loadRecords = useCallback(async () => {
+  // Load persisted patients and active patient's HLC-ordered entries from Dexie IndexedDB
+  const loadRecords = useCallback(async (overridePatientId?: string) => {
     try {
-      const data = await getAllRecords();
-      setRecords(data);
+      const defaultOrSaved = await ensureDefaultPatient();
+      const targetId = overridePatientId || defaultOrSaved.id;
+      const [allPatients, counts, patientEntries] = await Promise.all([
+        getAllPatients(),
+        getPatientEntryCounts(),
+        getEntriesByPatient(targetId),
+      ]);
+
+      setPatients(allPatients);
+      setActivePatientId(targetId);
+      setPatientEntryCounts(counts);
+      setRecords(patientEntries);
     } catch (err) {
       console.error('Failed to load records from IndexedDB:', err);
     } finally {
@@ -51,7 +72,7 @@ export function App() {
     const unsub = subscribeToHospitalFeed((event) => {
       setIncomingAlert(event);
       setHasUnreadAlert(true);
-      loadRecords();
+      loadRecords(activePatientIdRef.current);
     });
 
     return () => unsub();
@@ -73,10 +94,10 @@ export function App() {
 
   // When a record is confirmed in Paramedic View:
   const handleRecordSealed = (sealedRecord: ConfirmedRecord) => {
-    loadRecords();
+    loadRecords(sealedRecord.patientId || activePatientIdRef.current);
     const fhirJson = sealedRecord.fhirResource || buildFHIRMedicationAdministration(sealedRecord);
     const telemetryEvent: AmbulanceTelemetryEvent = {
-      id: `telemetry-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      id: sealedRecord.eventId || `telemetry-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       timestamp: Date.now(),
       record: sealedRecord,
       fhirJson,
@@ -90,73 +111,122 @@ export function App() {
   const handleAcknowledgeAlert = () => {
     setIncomingAlert(null);
     setHasUnreadAlert(false);
-    loadRecords();
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem('f2r_incoming_ambulance_update');
-      } catch {
-        // ignore
-      }
+    loadRecords(activePatientIdRef.current);
+  };
+
+  const handleSelectPatient = async (patientId: string) => {
+    await persistActivePatientId(patientId);
+    await loadRecords(patientId);
+  };
+
+  const handleCreatePatient = async () => {
+    const newPatient = await createPatient();
+    setActiveTab('capture');
+    await loadRecords(newPatient.id);
+    setSidebarToast(`Switched to ${newPatient.label}`);
+    setTimeout(() => setSidebarToast(null), 2600);
+  };
+
+  const handleSelectViewMode = (mode: ViewMode) => {
+    setViewMode(mode);
+    setIsSidebarOpen(false);
+  };
+
+  const handleExportRunSheet = () => {
+    if (records.length === 0) return;
+    exportFHIRJson(records);
+  };
+
+  const handleCopyRunSheet = async () => {
+    if (records.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(formatRunSheetSummary(records));
+      setSidebarToast('Handover summary copied to clipboard');
+      setTimeout(() => setSidebarToast(null), 2600);
+    } catch (err) {
+      console.error('Clipboard copy failed:', err);
     }
   };
 
+  const activePatient = patients.find((p) => p.id === activePatientId) || patients[0] || null;
   const isHospital = viewMode === 'hospital';
 
   return (
     <div
-      className={`min-h-screen flex flex-col font-sans transition-colors duration-200 ${
+      className={`min-h-screen flex flex-col font-sans transition-colors duration-300 ${
         isHospital
-          ? 'bg-[#0B1120] text-slate-100 selection:bg-teal-900 selection:text-teal-100'
-          : 'bg-[#F7FAFC] text-slate-800 selection:bg-teal-100 selection:text-teal-900'
+          ? 'bg-[#06090F] text-slate-100 telemetry-grid selection:bg-teal-900/80 selection:text-teal-100'
+          : 'clinical-canvas text-slate-900 selection:bg-teal-100 selection:text-teal-950'
       }`}
     >
-      {/* Top Header with Brand and View Switcher */}
+      {/* Top Header with Sidebar Toggle, Brand and View Switcher */}
       <Header
         viewMode={viewMode}
-        onSelectViewMode={setViewMode}
+        onSelectViewMode={handleSelectViewMode}
         hasIncomingAlert={hasUnreadAlert}
+        isSidebarOpen={isSidebarOpen}
+        onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
       />
+
+      {sidebarToast && (
+        <div className="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-50 bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl border border-slate-700 animate-fade-in">
+          {sidebarToast}
+        </div>
+      )}
 
       {/* Main Container */}
       {isHospital ? (
         /* HOSPITAL ED CLINICAL MONITOR VIEW */
         <main className="flex-1 w-full">
           <HospitalDashboard
-            onSwitchToParamedic={() => setViewMode('paramedic')}
+            onSwitchToParamedic={() => handleSelectViewMode('paramedic')}
             incomingAlert={incomingAlert}
             onAcknowledgeAlert={handleAcknowledgeAlert}
           />
         </main>
       ) : (
-        /* PARAMEDIC PREHOSPITAL FIELD VIEW */
-        <div className="flex-1 flex max-w-7xl w-full mx-auto">
-          {/* Navigation (Sidebar on desktop, bottom tab bar on mobile) */}
+        /* PARAMEDIC PREHOSPITAL FIELD VIEW (Full-Width Workspace) */
+        <div className="flex-1 flex flex-col w-full">
+          {/* Collapsible Slide-Over Drawer + Mobile Bottom Dock */}
           <Navigation
             activeTab={activeTab}
             onSelectTab={setActiveTab}
             recordCount={records.length}
             viewMode={viewMode}
-            onSelectViewMode={setViewMode}
+            onSelectViewMode={handleSelectViewMode}
             hasIncomingAlert={hasUnreadAlert}
+            isOpen={isSidebarOpen}
+            onClose={() => setIsSidebarOpen(false)}
+            onExportRunSheet={handleExportRunSheet}
+            onCopyRunSheet={handleCopyRunSheet}
+            patients={patients}
+            activePatientId={activePatientId}
+            patientEntryCounts={patientEntryCounts}
+            onSelectPatient={handleSelectPatient}
+            onCreatePatient={handleCreatePatient}
           />
 
-          {/* Tab Content View */}
-          <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 w-full max-w-4xl mx-auto">
+          {/* Full-Width Tab Content View */}
+          <main className="flex-1 px-3 sm:px-6 lg:px-8 py-3.5 sm:py-5 w-full max-w-[1440px] mx-auto">
             {isLoading ? (
-              <div className="flex flex-col items-center justify-center py-20 text-slate-400">
-                <div className="w-8 h-8 border-3 border-teal-600 border-t-transparent rounded-full animate-spin mb-3" />
-                <p className="text-xs font-semibold">Loading offline record store...</p>
+              <div className="flex flex-col items-center justify-center py-24 text-slate-500">
+                <div className="w-8 h-8 border-2 border-teal-600 border-t-transparent rounded-full animate-spin mb-3" />
+                <p className="text-xs font-semibold tracking-wide text-slate-600">Opening patient chart...</p>
               </div>
             ) : activeTab === 'capture' ? (
               <CaptureTab
+                key={activePatientId}
+                activePatient={activePatient}
                 onRecordSealed={handleRecordSealed}
-                onNavigateToHospital={() => setViewMode('hospital')}
+                onNavigateToHospital={() => handleSelectViewMode('hospital')}
                 onNavigateToRunSheet={() => setActiveTab('runsheet')}
+                recordCount={records.length}
               />
             ) : (
               <RunSheetTab
+                activePatient={activePatient}
                 records={records}
-                onRefreshRecords={loadRecords}
+                onRefreshRecords={() => loadRecords(activePatientId)}
                 onGoToCapture={() => setActiveTab('capture')}
               />
             )}

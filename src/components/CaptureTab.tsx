@@ -7,16 +7,25 @@ import {
   Sparkles,
   ArrowRight,
   AlertCircle,
-  Cpu,
   Radio,
-  RefreshCw,
   ExternalLink,
+  Ambulance,
+  ClipboardList,
 } from 'lucide-react';
-import { extractMedicationNER, initNERPipeline, subscribeNERStatus, type NERModelStatus } from '../lib/ner';
-import type { ExtractedNERResult, ConfirmedRecord, MedRoute, MedReason, MedUnit } from '../lib/types';
+import { extractMedicationNER, initNERPipeline } from '../lib/ner';
+import { PROCEDURE_LEXICON } from '../lib/extract';
+import type {
+  ExtractedNERResult,
+  ConfirmedRecord,
+  MedRoute,
+  MedReason,
+  MedUnit,
+  PatientEncounter,
+} from '../lib/types';
 import { checkSafety } from '../lib/safety';
 import { calculateRecordHash } from '../lib/chain';
-import { saveRecord, getNextPreviousHash, getAllRecords } from '../lib/db';
+import { saveRecord, getNextPreviousHash, getEntriesByPatient, getAllRecords } from '../lib/db';
+import { computeDeterministicEventId, nextHLCTimestamp } from '../lib/hlc';
 import { formatTimeHHMM, buildFHIRMedicationAdministration } from '../lib/fhir';
 import {
   preloadWhisper,
@@ -28,44 +37,53 @@ import {
 } from '../lib/whisperStt';
 import { DraftClinicalNoteCard } from './DraftClinicalNoteCard';
 
-const EXAMPLE_NOTES = [
+const QUICK_TEMPLATES = [
   {
-    title: 'Emergency Procedure',
-    badge: 'Procedure Mode',
+    title: 'CPR',
+    tone: 'cyan' as const,
     text: 'Started CPR and chest compressions immediately',
   },
   {
-    title: 'Complete Record',
-    badge: 'Complete',
+    title: 'Midazolam 2mg IV',
+    tone: 'teal' as const,
     text: 'Gave two milligrams midazolam IV push just now for active seizure',
   },
   {
-    title: 'Missing Route',
-    badge: 'Needs Route',
+    title: 'Aspirin Oral',
+    tone: 'teal' as const,
+    text: 'Gave 324 mg aspirin oral just now for chest pain',
+  },
+  {
+    title: 'Epi Anaphylaxis',
+    tone: 'amber' as const,
     text: 'Gave 0.5 milligrams epinephrine for anaphylaxis',
   },
   {
-    title: 'Missing Dose & Unit',
-    badge: 'Needs Dose',
-    text: 'Gave midazolam IV for seizure five minutes ago',
+    title: 'Tourniquet',
+    tone: 'cyan' as const,
+    text: 'Applied tourniquet to right leg for trauma bleeding',
   },
   {
-    title: 'Missing Dose (Explicit Time)',
-    badge: 'Needs Dose',
-    text: 'Gave morphine IM at 1:44 for pain',
+    title: 'Oxygen 15 L/min',
+    tone: 'teal' as const,
+    text: 'Administered 15 L/min oxygen via non-rebreather mask for breathing difficulty',
   },
 ];
 
 interface CaptureTabProps {
+  activePatient?: PatientEncounter | null;
   onRecordSealed: (record: ConfirmedRecord) => void;
   onNavigateToHospital?: () => void;
   onNavigateToRunSheet?: () => void;
+  recordCount?: number;
 }
 
 export const CaptureTab: React.FC<CaptureTabProps> = ({
+  activePatient,
   onRecordSealed,
   onNavigateToHospital,
   onNavigateToRunSheet,
+  recordCount = 0,
 }) => {
   const [inputText, setInputText] = useState('');
   const [isListening, setIsListening] = useState(false);
@@ -73,23 +91,20 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
   const [whisperProgress, setWhisperProgress] = useState<number | null>(null);
   const [whisperReady, setWhisperReady] = useState(() => isWhisperReady());
   const [speechError, setSpeechError] = useState<string | null>(null);
-
-  // In-Browser Edge AI NER Model status
-  const [nerStatus, setNerStatus] = useState<NERModelStatus>('idle');
-  const [nerProgress, setNerProgress] = useState(0);
-  const [nerMessage, setNerMessage] = useState('Initializing Edge AI...');
   const [isProcessingAI, setIsProcessingAI] = useState(false);
+  const [clockNow, setClockNow] = useState(() => new Date());
 
   // Extracted draft record state
   const [extracted, setExtracted] = useState<ExtractedNERResult | null>(null);
 
-  // User-confirmed / modified draft fields
-  const [selectedDrug, setSelectedDrug] = useState<string | null>(null);
+  // Unified draft fields
+  const [selectedTreatment, setSelectedTreatment] = useState<string>('');
   const [selectedDose, setSelectedDose] = useState<string>('');
   const [selectedUnit, setSelectedUnit] = useState<MedUnit | null>(null);
   const [selectedRoute, setSelectedRoute] = useState<MedRoute | null>(null);
   const [selectedReason, setSelectedReason] = useState<MedReason | null>(null);
   const [administeredTime, setAdministeredTime] = useState<string>('');
+  const [additionalDetails, setAdditionalDetails] = useState<string>('');
 
   // Safety & override
   const [safetyWarnings, setSafetyWarnings] = useState<string[]>([]);
@@ -99,19 +114,15 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
   const [isSealing, setIsSealing] = useState(false);
   const [sealedSuccess, setSealedSuccess] = useState<ConfirmedRecord | null>(null);
 
-  // Initialize In-Browser NER status subscription
+  // Live incident clock tick
   useEffect(() => {
-    const unsub = subscribeNERStatus((status, progress, message) => {
-      setNerStatus(status);
-      setNerProgress(progress);
-      setNerMessage(message);
-    });
+    const t = setInterval(() => setClockNow(new Date()), 15000);
+    return () => clearInterval(t);
+  }, []);
 
-    initNERPipeline().catch((err) => {
-      console.warn('Initial NER pipeline load note:', err);
-    });
-
-    return () => unsub();
+  // Warm up NLP extraction silently without surfacing model telemetry in UI
+  useEffect(() => {
+    initNERPipeline().catch(() => undefined);
   }, []);
 
   // Quietly preload and cache offline Whisper ONNX model on mount
@@ -218,18 +229,21 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
       setExtracted(result);
       setSealedSuccess(null);
 
-      // Populate draft confirmed state with whatever was successfully extracted
-      setSelectedDrug(result.drug);
+      // Populate unified draft fields cleanly
+      setSelectedTreatment(result.drug || result.procedureName || text);
       setSelectedDose(result.dose !== null ? String(result.dose) : '');
       setSelectedUnit(result.unit);
       setSelectedRoute(result.route);
       setSelectedReason(result.reason);
       setAdministeredTime(result.administeredAt);
+      setAdditionalDetails('');
       setSafetyAcknowledged(false);
 
-      // Run safety checks if drug and dose are ready
+      // Run safety checks scoped to current patient if treatment, dose, and unit are present
       if (result.drug && result.dose !== null && result.unit) {
-        const records = await getAllRecords();
+        const records = activePatient?.id
+          ? await getEntriesByPatient(activePatient.id)
+          : await getAllRecords();
         const check = checkSafety(
           result.drug,
           result.dose,
@@ -248,9 +262,10 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
     }
   };
 
-  // Re-check safety whenever drug, dose, or unit changes
+  // Re-check safety whenever treatment, dose, or unit changes
   useEffect(() => {
-    if (!selectedDrug || !selectedDose || !selectedUnit) {
+    const trimmed = selectedTreatment.trim();
+    if (!trimmed || !selectedDose || !selectedUnit) {
       setSafetyWarnings([]);
       return;
     }
@@ -262,58 +277,93 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
     }
 
     let isMounted = true;
-    getAllRecords().then((records) => {
+    const loader = activePatient?.id
+      ? getEntriesByPatient(activePatient.id)
+      : getAllRecords();
+    loader.then((records) => {
       if (!isMounted) return;
       const adminDate = administeredTime ? new Date(administeredTime) : new Date();
-      const check = checkSafety(selectedDrug, numDose, selectedUnit, records, adminDate);
+      const check = checkSafety(trimmed, numDose, selectedUnit, records, adminDate);
       setSafetyWarnings(check.warnings);
     });
 
     return () => {
       isMounted = false;
     };
-  }, [selectedDrug, selectedDose, selectedUnit, administeredTime]);
+  }, [selectedTreatment, selectedDose, selectedUnit, administeredTime, activePatient?.id]);
 
-  // CLOSED-LOOP VALIDATION: CONFIRM MEDICATION / PROCEDURE ACTION
-  const handleConfirmMedication = async (overrideProcedure?: { isProcedure: boolean; procedureName: string }) => {
-    const isProc = Boolean(
-      overrideProcedure?.isProcedure ||
-      extracted?.isProcedure ||
-      (!selectedDrug && (extracted?.rawText || inputText))
-    );
-    const procName = overrideProcedure?.procedureName || extracted?.procedureName || selectedDrug || 'CPR';
+  // CLOSED-LOOP VALIDATION: CONFIRM UNIFIED CLINICAL ENTRY
+  const handleConfirmEntry = async () => {
+    const treatment = selectedTreatment.trim();
+    if (!treatment) return;
 
     const numDose = parseFloat(selectedDose);
+    const hasNumericDose = !isNaN(numDose) && numDose > 0;
+    const isProcLexicon = PROCEDURE_LEXICON.some(
+      (p) =>
+        p.canonical.toLowerCase() === treatment.toLowerCase() ||
+        p.aliases.some((alias) => treatment.toLowerCase().includes(alias))
+    );
 
-    if (!isProc) {
-      if (!selectedDrug || isNaN(numDose) || !selectedUnit || !selectedRoute) return;
-    }
+    const isProc = Boolean(
+      !hasNumericDose && (isProcLexicon || (extracted?.isProcedure && !extracted?.drug))
+    );
 
-    const finalDrugName: string = isProc ? (selectedDrug || procName || 'CPR') : selectedDrug!;
-    const finalUnit: MedUnit = isProc ? (selectedUnit || 'mg') : selectedUnit!;
-    const finalRoute: MedRoute = isProc ? (selectedRoute || 'IV') : selectedRoute!;
-    const finalDose: number = isProc ? (isNaN(numDose) || numDose <= 0 ? 1 : numDose) : numDose;
+    const finalUnit: MedUnit = hasNumericDose ? (selectedUnit || 'mg') : 'N/A';
+    const finalRoute: MedRoute = selectedRoute?.trim() ? selectedRoute.trim() : 'N/A';
+    const finalDose: number = hasNumericDose ? numDose : isProc ? 1 : 0;
+    const finalReason: MedReason = selectedReason?.trim() || (isProc ? 'cardiac arrest' : 'other medical');
+    const trimmedDetails = additionalDetails.trim();
 
     setIsSealing(true);
     try {
-      const prevHash = await getNextPreviousHash();
+      const patientId = activePatient?.id || 'PAT-001';
+      const encounterId = activePatient?.encounterId || patientId;
+      const patientLabel = activePatient?.label || 'Patient 1';
+      const unitInfo = activePatient?.unitInfo || 'MEDIC-04 · ALS Rescue';
+
+      const prevHash = await getNextPreviousHash(patientId);
       const now = new Date();
-      const recordId = `rec-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       const timestamp = now.getTime();
+      const hlcTimestamp = nextHLCTimestamp(timestamp);
+      const recordId = `rec-${timestamp}-${Math.random().toString(36).substring(2, 7)}`;
+      const finalAdminAt = administeredTime || now.toISOString();
+      const routeText = finalRoute !== 'N/A' ? ` via ${finalRoute}` : '';
+      const doseText = finalUnit !== 'N/A' ? ` ${finalDose} ${finalUnit}` : '';
       const noteText =
         (extracted?.rawText || inputText || '').trim() ||
-        (isProc ? `Performed ${procName}` : `Administered ${finalDose} ${finalUnit} ${finalDrugName} via ${finalRoute}`);
+        (isProc ? `Performed ${treatment}` : `Administered${doseText} ${treatment}${routeText}`);
 
-      const baseRecord = {
-        id: recordId,
-        drug: finalDrugName,
+      const eventId = await computeDeterministicEventId({
+        hlcTimestamp,
+        patientId,
+        intervention: treatment,
         dose: finalDose,
         unit: finalUnit,
         route: finalRoute,
-        reason: selectedReason || (isProc ? 'cardiac arrest' : 'pain'),
+        reason: finalReason,
+        administeredAt: finalAdminAt,
+        rawText: noteText,
+      });
+
+      const baseRecord = {
+        id: recordId,
+        eventId,
+        hlcTimestamp,
+        patientId,
+        encounterId,
+        patientLabel,
+        unitInfo,
+        intervention: treatment,
+        drug: treatment,
+        dose: finalDose,
+        unit: finalUnit,
+        route: finalRoute,
+        reason: finalReason,
         isProcedure: isProc,
-        procedureName: isProc ? procName : null,
-        administeredAt: administeredTime || now.toISOString(),
+        procedureName: isProc ? treatment : null,
+        additionalDetails: trimmedDetails || undefined,
+        administeredAt: finalAdminAt,
         capturedAt: extracted ? extracted.capturedAt : now.toISOString(),
         rawText: noteText,
         previousHash: prevHash,
@@ -321,13 +371,16 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
 
       const hash = await calculateRecordHash(baseRecord);
 
-      // Generate HL7 FHIR R4 MedicationAdministration or Procedure
+      // Generate HL7 FHIR R4 MedicationAdministration or Procedure with HLC + eventId
       const fhirResource = buildFHIRMedicationAdministration({
         ...baseRecord,
         hash,
         timestamp,
         safetyWarnings,
         safetyAcknowledged,
+        syncStatus: 'PENDING',
+        edReconciled: false,
+        isReconciled: false,
       });
 
       const sealedRecord: ConfirmedRecord = {
@@ -337,19 +390,22 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
         safetyWarnings,
         safetyAcknowledged,
         fhirResource,
+        syncStatus: 'PENDING',
+        edReconciled: false,
+        isReconciled: false,
       };
 
-      // Saves to IndexedDB and triggers real-time broadcast to Hospital ED View
-      await saveRecord(sealedRecord);
-      onRecordSealed(sealedRecord);
+      // Saves to Dexie IndexedDB and triggers real-time broadcast to Hospital ED View
+      const persistedRecord = await saveRecord(sealedRecord);
+      onRecordSealed(persistedRecord);
 
       // Show verified success card
-      setSealedSuccess(sealedRecord);
+      setSealedSuccess(persistedRecord);
       setExtracted(null);
       setInputText('');
     } catch (err) {
-      console.error('Failed to confirm and seal clinical record:', err);
-      alert('Error confirming record to local store. Check console for details.');
+      console.error('Failed to confirm treatment entry:', err);
+      alert('Unable to save treatment entry. Please try again.');
     } finally {
       setIsSealing(false);
     }
@@ -359,123 +415,115 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
     setSealedSuccess(null);
     setExtracted(null);
     setInputText('');
-    setSelectedDrug(null);
+    setSelectedTreatment('');
     setSelectedDose('');
     setSelectedUnit(null);
     setSelectedRoute(null);
     setSelectedReason(null);
+    setAdditionalDetails('');
     setSafetyWarnings([]);
     setSafetyAcknowledged(false);
   };
 
   return (
-    <div className="space-y-6 pb-28 md:pb-8">
-      {/* IN-BROWSER EDGE AI MODEL STATUS BANNER */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-sm">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-sm flex-shrink-0 ${nerStatus === 'ready'
-                ? 'bg-teal-600'
-                : nerStatus === 'loading'
-                  ? 'bg-amber-500 animate-spin'
-                  : 'bg-slate-700'
-                }`}
-            >
-              <Cpu className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm font-semibold tracking-tight text-slate-900">
-                  Offline Assistant Ready
-                </span>
-                <span className="bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                  ✓ Secure & Offline
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 mt-1">
-                {nerMessage || 'Clinical data is processed and stored securely on this device.'}
-              </p>
-            </div>
+    <div className="space-y-4 pb-28 md:pb-8">
+      {/* ACTIVE EMS DISPATCH CONTEXT BAR (Authentic Healthcare Product Header) */}
+      <div className="clinical-card rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-teal-600 to-cyan-700 text-white flex items-center justify-center shadow-sm flex-shrink-0">
+            <Ambulance className="w-4 h-4" />
           </div>
-
-          <div className="flex items-center gap-2 self-end sm:self-center">
-            {nerStatus === 'loading' && (
-              <div className="w-32 bg-slate-100 rounded-full h-2 overflow-hidden border border-slate-200">
-                <div
-                  className="bg-teal-600 h-full transition-all duration-300 rounded-full"
-                  style={{ width: `${Math.max(10, nerProgress)}%` }}
-                />
-              </div>
-            )}
-            <button
-              onClick={() => initNERPipeline()}
-              className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 text-xs transition-all min-h-[36px] min-w-[36px] flex items-center justify-center"
-              title="Refresh / Re-cache Model"
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
+          <div className="min-w-0 flex flex-col sm:flex-row sm:items-center sm:gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-display text-sm font-bold text-slate-900 tracking-tight truncate">
+                {activePatient?.label || 'Patient 1'} · MEDIC-04
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                En Route
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 tabular-nums truncate">
+              Shift Clock: {clockNow.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ALS Prehospital Care
+            </p>
           </div>
         </div>
+
+        {onNavigateToRunSheet && (
+          <button
+            type="button"
+            onClick={onNavigateToRunSheet}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-800 border border-slate-200/80 text-xs font-bold tabular-nums transition-all active:scale-95 flex-shrink-0 min-h-[36px]"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-teal-600" />
+            <span>{recordCount} Logged</span>
+          </button>
+        )}
       </div>
 
-      {/* SEALED SUCCESS NOTIFICATION (MOVED TO VERIFIED RUN-SHEET) */}
+      {/* CONFIRMATION BANNER */}
       {sealedSuccess && (
-        <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-5 sm:p-6 shadow-sm animate-in fade-in slide-in-from-top-4 duration-300">
-          <div className="flex items-start gap-4">
-            <div className="w-12 h-12 rounded-full bg-emerald-600 text-white flex items-center justify-center flex-shrink-0 shadow-md shadow-emerald-700/20">
-              <CheckCircle2 className="w-7 h-7" />
+        <div className="clinical-card rounded-3xl overflow-hidden border-emerald-200 bg-gradient-to-br from-emerald-50/90 via-white to-teal-50/70 animate-in fade-in slide-in-from-top-3 duration-300 relative">
+          <div className="h-1 w-full bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500" />
+          <div className="p-4 sm:p-6 flex items-start gap-3.5 sm:gap-4">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center flex-shrink-0 shadow-md shadow-emerald-600/20">
+              <CheckCircle2 className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
-            <div className="flex-1">
+            <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2 mb-1 flex-wrap">
-                <h3 className="text-lg font-semibold text-emerald-950">
-                  {sealedSuccess.isProcedure ? 'Clinical Procedure Confirmed & Verified' : 'Medication Confirmed & Verified'}
+                <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                  {sealedSuccess.isProcedure ? 'Clinical Procedure Signed' : 'Medication Signed & Logged'}
                 </h3>
-                <span className="bg-emerald-200 text-emerald-900 text-xs font-semibold px-2 py-0.5 rounded-full">
-                  Moved to Verified Run-sheet
+                <span className="bg-emerald-100 text-emerald-900 border border-emerald-200 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
+                  Sent to Receiving ED
                 </span>
               </div>
-              <p className="text-emerald-800 text-sm mb-3">
-                HL7 FHIR R4 {sealedSuccess.isProcedure ? 'Procedure' : 'MedicationAdministration'} record created with secure clinical timeline. Real-time telemetry
-                dispatched to Hospital ED View.
+              <p className="text-slate-600 text-xs sm:text-sm mb-3.5 leading-relaxed">
+                Added to the patient run-sheet and delivered to Emergency Department Trauma Bay 1.
               </p>
 
-              {/* Formatted preview */}
-              <div className="bg-white/95 border border-emerald-200 rounded-xl p-3.5 mb-4 text-slate-800 font-mono text-xs shadow-inner">
-                <div className="font-semibold text-slate-900 mb-1 flex items-center gap-2">
-                  <Clock className="w-3.5 h-3.5 text-teal-600" />
-                  {formatTimeHHMM(sealedSuccess.administeredAt)} ·{' '}
-                  {sealedSuccess.isProcedure
-                    ? `Procedure: ${sealedSuccess.procedureName || sealedSuccess.drug}`
-                    : `${sealedSuccess.drug} ${sealedSuccess.dose} ${sealedSuccess.unit} via ${sealedSuccess.route}`}
+              <div className="bg-white/95 border border-slate-200/90 rounded-2xl p-3.5 mb-4 text-slate-800 text-xs shadow-sm space-y-1">
+                <div className="font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1 bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 rounded-md font-mono tabular-nums">
+                    <Clock className="w-3 h-3 text-teal-600" />
+                    {formatTimeHHMM(sealedSuccess.administeredAt)}
+                  </span>
+                  <span className="font-display text-sm">
+                    {sealedSuccess.isProcedure
+                      ? `Procedure: ${sealedSuccess.procedureName || sealedSuccess.drug}`
+                      : `${sealedSuccess.drug}${sealedSuccess.unit !== 'N/A' ? ` ${sealedSuccess.dose} ${sealedSuccess.unit}` : ''}${sealedSuccess.route !== 'N/A' ? ` · ${sealedSuccess.route}` : ''}`}
+                  </span>
                 </div>
-                <div className="text-slate-600 font-sans">
-                  Indication: <span className="font-medium text-slate-800">{sealedSuccess.reason}</span>
-                </div>
-                <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5 font-mono">
-                  <Clock className="w-3 h-3 text-teal-600" />
-                  <span>✓ Secure Sync · HL7 FHIR R4 Ready</span>
+                <div className="text-slate-600 text-xs pt-0.5 space-y-0.5">
+                  <div>
+                    Indication: <strong className="text-slate-900 capitalize">{sealedSuccess.reason}</strong>
+                  </div>
+                  {sealedSuccess.additionalDetails && (
+                    <div>
+                      Other Details:{' '}
+                      <span className="text-slate-800 font-medium">{sealedSuccess.additionalDetails}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
                 <button
                   id="btn-log-another"
                   onClick={handleStartNextRecord}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white font-semibold rounded-xl text-sm transition-all shadow-md shadow-teal-600/20 active:scale-95 min-h-[44px]"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white font-semibold rounded-xl text-xs sm:text-sm transition-all shadow-sm shadow-teal-700/20 active:scale-95 min-h-[44px]"
                 >
                   <Sparkles className="w-4 h-4" />
-                  Log Next Entry
+                  <span>Log Next Entry</span>
                 </button>
 
                 {onNavigateToHospital && (
                   <button
                     onClick={onNavigateToHospital}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-teal-300 font-semibold rounded-xl text-sm transition-all shadow-sm active:scale-95 border border-slate-700 min-h-[44px]"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-teal-300 font-semibold rounded-xl text-xs sm:text-sm transition-all shadow-sm active:scale-95 border border-slate-800 min-h-[44px]"
                   >
                     <Radio className="w-4 h-4 text-teal-400" />
-                    <span>View in Hospital ED Monitor</span>
+                    <span>Open ED Receiving View</span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -483,9 +531,9 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
                 {onNavigateToRunSheet && (
                   <button
                     onClick={onNavigateToRunSheet}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-white hover:bg-slate-100 text-slate-800 font-semibold rounded-xl text-sm transition-all border border-slate-300 shadow-sm min-h-[44px]"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 font-semibold rounded-xl text-xs sm:text-sm transition-all border border-slate-200 shadow-sm min-h-[44px]"
                   >
-                    <span>View Verified Run-Sheet</span>
+                    <span>View Run-Sheet</span>
                   </button>
                 )}
               </div>
@@ -494,172 +542,238 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
         </div>
       )}
 
-      {/* INPUT SECTION: BIG MIC + TYPED BOX */}
-      <section className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-sm">
-        <div className="flex flex-col md:flex-row items-center gap-6">
-          {/* Glove-Friendly Mic Button (responsive size) */}
-          <div className="flex flex-col items-center gap-2 flex-shrink-0">
-            <div className="relative flex items-center justify-center">
-              {isListening && (
-                <div className="absolute w-24 h-24 rounded-full bg-teal-500/30 animate-mic-pulse pointer-events-none" />
-              )}
-              <button
-                id="mic-button"
-                onClick={toggleListening}
-                disabled={isTranscribing}
-                aria-label={
-                  isListening
-                    ? 'Stop recording voice note'
-                    : isTranscribing
-                    ? 'Transcribing voice note locally'
-                    : 'Start recording voice note'
-                }
-                className={`relative w-20 h-20 sm:w-22 sm:h-22 rounded-full flex flex-col items-center justify-center transition-all shadow-lg active:scale-95 ${isListening
-                  ? 'bg-rose-600 text-white shadow-rose-600/30 ring-4 ring-rose-200'
+      {/* FULL-WIDTH CLINICAL WORKSPACE GRID */}
+      <div className={extracted ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start' : 'w-full'}>
+        {/* HERO VOICE & CLINICAL NOTE STUDIO */}
+        <section
+          className={`clinical-card rounded-3xl overflow-hidden ${
+            extracted ? 'lg:col-span-5 lg:sticky lg:top-20' : 'w-full'
+          }`}
+        >
+          <div className="h-1 w-full bg-gradient-to-r from-teal-500 via-cyan-500 to-sky-500" />
+
+          {/* Clean Studio Header */}
+          <div className="px-4 sm:px-6 py-3 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between gap-2">
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 tracking-tight">
+              Record Clinical Entry
+            </h2>
+            <span
+              className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border inline-flex items-center gap-1.5 ${
+                isListening
+                  ? 'bg-rose-50 text-rose-700 border-rose-200'
                   : isTranscribing
-                  ? 'bg-teal-700 text-white shadow-teal-700/25 opacity-80 cursor-wait'
-                  : 'bg-gradient-to-tr from-teal-700 to-teal-500 text-white hover:from-teal-800 hover:to-teal-600 shadow-teal-700/25'
-                  }`}
-              >
-                {isListening ? (
-                  <MicOff className="w-8 h-8 sm:w-9 sm:h-9 animate-bounce" />
-                ) : (
-                  <Mic className="w-8 h-8 sm:w-9 sm:h-9" />
-                )}
-              </button>
-            </div>
-            <span className="text-xs font-semibold text-slate-600 flex items-center gap-1.5 text-center">
-              {isListening ? (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
-                  <span className="text-rose-600 font-bold">Listening... Tap to stop</span>
-                </>
-              ) : isTranscribing ? (
-                'Transcribing locally...'
-              ) : whisperProgress !== null && !whisperReady ? (
-                `Preparing offline voice model (${whisperProgress}%)...`
-              ) : (
-                'Tap to Speak'
-              )}
+                  ? 'bg-sky-50 text-sky-700 border-sky-200'
+                  : 'bg-white text-slate-600 border-slate-200/80'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isListening
+                    ? 'bg-rose-500 animate-ping'
+                    : isTranscribing
+                    ? 'bg-sky-500 animate-pulse'
+                    : 'bg-emerald-500'
+                }`}
+              />
+              {isListening ? 'Recording' : isTranscribing ? 'Transcribing...' : 'Voice Ready'}
             </span>
           </div>
 
-          {/* Transcript / Typed Fallback Textbox */}
-          <div className="flex-1 w-full space-y-3">
-            <div className="relative">
-              <label
-                htmlFor="scene-note-input"
-                className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5 flex items-center justify-between"
+          <div className="p-4 sm:p-5">
+            <div
+              className={`flex items-stretch gap-4 ${
+                extracted ? 'flex-col sm:flex-row lg:flex-col' : 'flex-col md:flex-row sm:gap-5'
+              }`}
+            >
+              {/* Compact Orbital Voice Capture Pad */}
+              <div
+                className={`${
+                  extracted ? 'sm:w-44 lg:w-full lg:flex-row lg:justify-between' : 'md:w-44 md:flex-col md:justify-center'
+                } flex flex-row items-center justify-between gap-3 py-3 px-4 rounded-2xl border transition-all duration-300 flex-shrink-0 ${
+                  isListening
+                    ? 'bg-rose-50/70 border-rose-200 shadow-inner'
+                    : 'bg-slate-50/80 border-slate-200/80'
+                }`}
               >
-                <span>On-Scene Voice / Typed Medication Note</span>
-                {inputText.length > 0 && (
-                  <button
-                    onClick={() => setInputText('')}
-                    className="text-xs text-slate-400 hover:text-slate-600 font-normal underline"
-                  >
-                    Clear text
-                  </button>
-                )}
-              </label>
-              <textarea
-                id="scene-note-input"
-                rows={3}
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                placeholder='Speak into mic or type e.g. "Gave two milligrams midazolam IV push just now for active seizure"'
-                className="w-full text-slate-900 bg-slate-50/80 border border-slate-300 rounded-xl p-3.5 text-sm sm:text-base focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500 transition-all placeholder:text-slate-400 font-medium select-text"
-              />
-            </div>
+                <div className={`flex items-center gap-3 ${extracted ? 'sm:flex-col lg:flex-row' : 'md:flex-col'}`}>
+                  <div className="relative flex items-center justify-center">
+                    {isListening && (
+                      <>
+                        <div className="absolute w-24 h-24 rounded-full border border-rose-400/30 animate-ping pointer-events-none" />
+                        <div className="absolute w-20 h-20 rounded-full bg-rose-500/20 animate-mic-pulse pointer-events-none" />
+                      </>
+                    )}
+                    <button
+                      id="mic-button"
+                      onClick={toggleListening}
+                      disabled={isTranscribing}
+                      aria-label={
+                        isListening
+                          ? 'Stop recording voice note'
+                          : isTranscribing
+                          ? 'Processing voice note'
+                          : 'Start recording voice note'
+                      }
+                      className={`relative ${
+                        extracted ? 'w-14 h-14 sm:w-16 sm:h-16' : 'w-16 h-16 sm:w-20 sm:h-20'
+                      } rounded-full flex flex-col items-center justify-center transition-all duration-200 shadow-lg active:scale-95 ${
+                        isListening
+                          ? 'bg-gradient-to-tr from-rose-600 to-red-500 text-white shadow-rose-600/30 ring-4 ring-rose-200/80'
+                          : isTranscribing
+                          ? 'bg-teal-700 text-white shadow-teal-700/20 opacity-85 cursor-wait'
+                          : 'bg-gradient-to-tr from-teal-700 via-teal-600 to-cyan-500 text-white hover:brightness-105 shadow-teal-700/30 ring-4 ring-teal-500/10'
+                      }`}
+                    >
+                      {isListening ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
+                    </button>
+                  </div>
 
-            {/* Inline Voice Error / Fallback Notice */}
-            {speechError && (
-              <div className="flex items-center gap-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-                <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
-                <span>{speechError}</span>
-              </div>
-            )}
-
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-1">
-              <span className="text-xs text-slate-500 flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-teal-600" />
-                Clinical Assistant · 100% Offline
-              </span>
-              <button
-                id="btn-process-note"
-                onClick={() => handleProcessNote()}
-                disabled={!inputText.trim() || isProcessingAI}
-                className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all shadow-sm w-full sm:w-auto min-h-[44px] ${inputText.trim() && !isProcessingAI
-                  ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-teal-600/20 active:scale-95'
-                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                  }`}
-              >
-                <span>{isProcessingAI ? 'Extracting Clinical Data...' : 'Process Note'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* DEMO / EXAMPLE CHIPS */}
-        <div className="mt-6 pt-5 border-t border-slate-100">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-600 uppercase tracking-wider mb-2.5">
-            <Sparkles className="w-3.5 h-3.5 text-teal-600" />
-            <span>Try an Example Note (One-Tap Demo)</span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {EXAMPLE_NOTES.map((ex, index) => (
-              <button
-                key={index}
-                id={`example-chip-${index}`}
-                onClick={() => {
-                  setInputText(ex.text);
-                  handleProcessNote(ex.text);
-                }}
-                className="flex items-start justify-between gap-2 p-3.5 text-left rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200 hover:border-teal-300 transition-all group active:scale-[0.99]"
-              >
-                <div className="flex-1">
-                  <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-                    <span className="text-xs font-bold text-slate-800 group-hover:text-teal-900">
-                      {ex.title}
-                    </span>
-                    <span className="text-[10px] font-semibold bg-white border border-slate-200 px-1.5 py-0.2 rounded text-slate-600">
-                      {ex.badge}
+                  <div className={`text-left ${extracted ? 'sm:text-center lg:text-left' : 'md:text-center'} space-y-0.5`}>
+                    <span className="text-xs font-semibold text-slate-700 block leading-snug">
+                      {isListening ? (
+                        <span className="text-rose-700 font-bold">Listening... Tap to stop</span>
+                      ) : isTranscribing ? (
+                        <span className="text-teal-700 font-semibold">Transcribing locally...</span>
+                      ) : whisperProgress !== null && !whisperReady ? (
+                        <span className="text-teal-700">Initializing voice ({whisperProgress}%)...</span>
+                      ) : (
+                        'Tap to Speak'
+                      )}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500 italic line-clamp-1 group-hover:text-slate-700">
-                    "{ex.text}"
-                  </p>
                 </div>
-                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-teal-600 flex-shrink-0 mt-1 transition-transform group-hover:translate-x-0.5" />
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
 
-      {/* FEATURE 2: CLOSED-LOOP VALIDATION UI ("DRAFT CLINICAL NOTE" CARD) */}
-      {extracted && (
-        <DraftClinicalNoteCard
-          extracted={extracted}
-          selectedDrug={selectedDrug}
-          selectedDose={selectedDose}
-          selectedUnit={selectedUnit}
-          selectedRoute={selectedRoute}
-          selectedReason={selectedReason}
-          administeredTime={administeredTime}
-          safetyWarnings={safetyWarnings}
-          safetyAcknowledged={safetyAcknowledged}
-          isSealing={isSealing}
-          onSelectDrug={setSelectedDrug}
-          onSelectDose={setSelectedDose}
-          onSelectUnit={setSelectedUnit}
-          onSelectRoute={setSelectedRoute}
-          onSelectReason={setSelectedReason}
-          onSetAdministeredTime={setAdministeredTime}
-          onToggleSafetyAcknowledge={setSafetyAcknowledged}
-          onConfirmMedication={handleConfirmMedication}
-        />
-      )}
+                {isListening && (
+                  <div className="flex items-center justify-center gap-1 h-4" aria-hidden="true">
+                    <span className="w-1 h-3 rounded-full bg-rose-500 wave-bar" style={{ animationDelay: '0ms' }} />
+                    <span className="w-1 h-4 rounded-full bg-rose-500 wave-bar" style={{ animationDelay: '100ms' }} />
+                    <span className="w-1 h-4 rounded-full bg-rose-500 wave-bar" style={{ animationDelay: '200ms' }} />
+                    <span className="w-1 h-5 rounded-full bg-rose-600 wave-bar" style={{ animationDelay: '80ms' }} />
+                    <span className="w-1 h-4 rounded-full bg-rose-500 wave-bar" style={{ animationDelay: '240ms' }} />
+                  </div>
+                )}
+              </div>
+
+              {/* Clinical Dictation & Manual Text Surface */}
+              <div className="flex-1 flex flex-col justify-between space-y-2.5">
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label
+                      htmlFor="scene-note-input"
+                      className="text-xs font-bold text-slate-600 uppercase tracking-wider"
+                    >
+                      Treatment Note (Voice or Text)
+                    </label>
+                    {inputText.length > 0 && (
+                      <button
+                        onClick={() => setInputText('')}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 bg-slate-100 hover:bg-slate-200/80 px-2.5 py-0.5 rounded-full transition-colors"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    id="scene-note-input"
+                    rows={extracted ? 3 : 3}
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    placeholder='Speak or type e.g. "Gave 2 mg midazolam IV push just now for seizure"'
+                    className="w-full text-slate-900 bg-slate-50/75 border border-slate-200 rounded-2xl p-3 sm:p-3.5 text-base sm:text-sm leading-relaxed focus:bg-white focus:outline-none focus:ring-4 focus:ring-teal-500/15 focus:border-teal-500 transition-all placeholder:text-slate-400 font-medium select-text resize-y"
+                  />
+                </div>
+
+                {speechError && (
+                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50/90 border border-amber-200 border-l-4 border-l-amber-500 text-amber-950 text-xs font-medium">
+                    <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                    <span>{speechError}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end">
+                  <button
+                    id="btn-process-note"
+                    onClick={() => handleProcessNote()}
+                    disabled={!inputText.trim() || isProcessingAI}
+                    className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition-all duration-200 w-full sm:w-auto min-h-[42px] ${
+                      inputText.trim() && !isProcessingAI
+                        ? 'bg-gradient-to-r from-teal-600 to-teal-700 hover:from-teal-500 hover:to-teal-600 text-white shadow-md shadow-teal-700/20 active:scale-[0.98]'
+                        : 'bg-slate-100 text-slate-400 border border-slate-200/80 cursor-not-allowed'
+                    }`}
+                  >
+                    <span>{isProcessingAI ? 'Preparing Review...' : 'Review Entry'}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* SLIM SINGLE-ROW QUICK PRESET CHIPS */}
+            <div className="mt-3.5 pt-3 border-t border-slate-200/70">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="flex items-center gap-1.5 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                  <Sparkles className="w-3 h-3 text-teal-600" />
+                  <span>Quick Examples</span>
+                </span>
+                <span className="text-[10px] text-slate-400 sm:hidden">Swipe →</span>
+              </div>
+
+              <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5 flex-nowrap sm:flex-wrap">
+                {QUICK_TEMPLATES.map((ex, index) => {
+                  const dotColor =
+                    ex.tone === 'cyan'
+                      ? 'bg-cyan-500'
+                      : ex.tone === 'teal'
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500';
+                  return (
+                    <button
+                      key={index}
+                      id={`example-chip-${index}`}
+                      onClick={() => {
+                        setInputText(ex.text);
+                        handleProcessNote(ex.text);
+                      }}
+                      className="flex-shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-50 hover:bg-teal-50 border border-slate-200/90 hover:border-teal-300 text-xs font-semibold text-slate-700 hover:text-teal-900 transition-all active:scale-95 min-h-[34px]"
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${dotColor}`} />
+                      <span>{ex.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* CLOSED-LOOP VALIDATION SHEET */}
+        {extracted && (
+          <div className="lg:col-span-7 min-w-0">
+            <DraftClinicalNoteCard
+              extracted={extracted}
+              selectedTreatment={selectedTreatment}
+              selectedDose={selectedDose}
+              selectedUnit={selectedUnit}
+              selectedRoute={selectedRoute}
+              selectedReason={selectedReason}
+              administeredTime={administeredTime}
+              additionalDetails={additionalDetails}
+              safetyWarnings={safetyWarnings}
+              safetyAcknowledged={safetyAcknowledged}
+              isSealing={isSealing}
+              onChangeTreatment={setSelectedTreatment}
+              onSelectDose={setSelectedDose}
+              onSelectUnit={setSelectedUnit}
+              onSelectRoute={setSelectedRoute}
+              onSelectReason={setSelectedReason}
+              onSetAdministeredTime={setAdministeredTime}
+              onChangeAdditionalDetails={setAdditionalDetails}
+              onToggleSafetyAcknowledge={setSafetyAcknowledged}
+              onConfirmEntry={handleConfirmEntry}
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 };

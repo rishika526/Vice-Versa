@@ -84,7 +84,7 @@ function getWorker(): Worker {
       }
 
       if (msg.type === 'error') {
-        const err = new Error(msg.message || 'Offline speech recognition error');
+        const err = new Error(msg.message || 'Voice transcription unavailable right now — type your note instead.');
         if (pendingTranscribe) {
           pendingTranscribe.reject(err);
           pendingTranscribe = null;
@@ -97,7 +97,7 @@ function getWorker(): Worker {
     });
 
     workerInstance.addEventListener('error', (event: ErrorEvent) => {
-      const err = new Error(event.message || 'Whisper Web Worker crashed');
+      const err = new Error(event.message || 'Voice processing unavailable right now — type your note instead.');
       if (pendingTranscribe) {
         pendingTranscribe.reject(err);
         pendingTranscribe = null;
@@ -188,7 +188,7 @@ export async function startRecording(): Promise<void> {
   }
 
   if (typeof MediaRecorder === 'undefined') {
-    throw new Error('MediaRecorder API is not supported in this browser.');
+    throw new Error('Voice recording is not supported on this device — type your note instead.');
   }
 
   // Clean up any leftover stream before starting a fresh one
@@ -244,7 +244,7 @@ function getAudioContextConstructor(): typeof AudioContext {
   };
   const Ctx = win.AudioContext || win.webkitAudioContext;
   if (!Ctx) {
-    throw new Error('Web Audio API is not supported in this browser.');
+    throw new Error('Audio processing is unavailable on this device — type your note instead.');
   }
   return Ctx;
 }

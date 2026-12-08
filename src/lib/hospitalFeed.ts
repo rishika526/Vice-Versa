@@ -1,9 +1,8 @@
 import type { ConfirmedRecord, AmbulanceTelemetryEvent } from './types';
 import { buildFHIRMedicationAdministration } from './fhir';
+import { computeDeterministicEventIdSync, nextHLCTimestamp } from './hlc';
 
 const BROADCAST_CHANNEL_NAME = 'f2r_hospital_ed_feed';
-const STORAGE_KEY_LAST_UPDATE = 'f2r_incoming_ambulance_update';
-const STORAGE_KEY_ED_ACKNOWLEDGED = 'f2r_ed_acknowledged_ids';
 
 let broadcastChannel: BroadcastChannel | null = null;
 if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
@@ -15,13 +14,13 @@ if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
 }
 
 /**
- * Broadcasts a confirmed medication from the Paramedic View to the ED Hospital View.
- * Triggers BroadcastChannel, window CustomEvent, and localStorage event across tabs.
+ * Broadcasts a confirmed entry from Paramedic View to Hospital ED View using BroadcastChannel and CustomEvent.
+ * Durable state lives in IndexedDB (Dexie), avoiding localStorage volatility.
  */
 export function broadcastConfirmedMedication(record: ConfirmedRecord): AmbulanceTelemetryEvent {
   const fhirJson = record.fhirResource || buildFHIRMedicationAdministration(record);
   const event: AmbulanceTelemetryEvent = {
-    id: `telemetry-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    id: record.eventId || `telemetry-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
     timestamp: Date.now(),
     record,
     fhirJson,
@@ -29,12 +28,6 @@ export function broadcastConfirmedMedication(record: ConfirmedRecord): Ambulance
   };
 
   if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(STORAGE_KEY_LAST_UPDATE, JSON.stringify(event));
-    } catch (e) {
-      console.warn('Failed to persist to localStorage:', e);
-    }
-
     try {
       window.dispatchEvent(new CustomEvent('f2r:incoming_ambulance', { detail: event }));
     } catch {
@@ -53,76 +46,33 @@ export function broadcastConfirmedMedication(record: ConfirmedRecord): Ambulance
   return event;
 }
 
-/**
- * Gets the most recent ambulance transmission from localStorage (if any).
- */
-export function getLastAmbulanceUpdate(): AmbulanceTelemetryEvent | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY_LAST_UPDATE);
-    if (!raw) return null;
-    return JSON.parse(raw) as AmbulanceTelemetryEvent;
-  } catch {
-    return null;
-  }
-}
-
-let inMemoryAcknowledged: string[] = [];
+const acknowledgedEventIds = new Set<string>();
 
 /**
- * Checks if a telemetry event has already been acknowledged by the ED triage physician.
+ * Checks if an in-session telemetry alert has already been acknowledged.
  */
 export function isEventAcknowledged(id: string): boolean {
-  if (inMemoryAcknowledged.includes(id)) return true;
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return false;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY_ED_ACKNOWLEDGED);
-    if (!raw) return false;
-    const ids: string[] = JSON.parse(raw);
-    return ids.includes(id);
-  } catch {
-    return false;
-  }
+  return acknowledgedEventIds.has(id);
 }
 
 /**
- * Marks a telemetry event as acknowledged by the ED physician (silencing the flashing card).
+ * Marks a live telemetry alert as acknowledged and notifies sibling tabs.
  */
 export function acknowledgeEvent(id: string): void {
-  if (!inMemoryAcknowledged.includes(id)) {
-    inMemoryAcknowledged.push(id);
-  }
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  acknowledgedEventIds.add(id);
+  if (typeof window === 'undefined') return;
   try {
-    // Clear active alert from local storage so it does not reappear on view toggling
-    localStorage.removeItem(STORAGE_KEY_LAST_UPDATE);
-    const raw = localStorage.getItem(STORAGE_KEY_ED_ACKNOWLEDGED);
-    const ids: string[] = raw ? JSON.parse(raw) : [];
-    if (!ids.includes(id)) {
-      ids.push(id);
-      localStorage.setItem(STORAGE_KEY_ED_ACKNOWLEDGED, JSON.stringify(ids.slice(-50)));
-    }
     window.dispatchEvent(new CustomEvent('f2r:event_acknowledged', { detail: { id } }));
+    if (broadcastChannel) {
+      broadcastChannel.postMessage({ type: 'EVENT_ACKNOWLEDGED', id });
+    }
   } catch {
     // ignore
   }
 }
 
 /**
- * Clears any active alert from local storage.
- */
-export function clearActiveAmbulanceUpdate(): void {
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
-  try {
-    localStorage.removeItem(STORAGE_KEY_LAST_UPDATE);
-  } catch {
-    // ignore
-  }
-}
-
-/**
- * Subscribes to incoming ambulance transmissions.
- * Works seamlessly within the same tab, across tabs, and on storage events.
+ * Subscribes to incoming ambulance transmissions in the same tab and across tabs.
  */
 export function subscribeToHospitalFeed(onUpdate: (event: AmbulanceTelemetryEvent) => void): () => void {
   if (typeof window === 'undefined') {
@@ -136,17 +86,6 @@ export function subscribeToHospitalFeed(onUpdate: (event: AmbulanceTelemetryEven
     }
   };
 
-  const handleStorageEvent = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY_LAST_UPDATE && e.newValue) {
-      try {
-        const parsed = JSON.parse(e.newValue) as AmbulanceTelemetryEvent;
-        onUpdate(parsed);
-      } catch {
-        // ignore
-      }
-    }
-  };
-
   const handleBroadcastMessage = (e: MessageEvent) => {
     if (e.data && e.data.type === 'INCOMING_AMBULANCE_UPDATE' && e.data.event) {
       onUpdate(e.data.event);
@@ -154,15 +93,12 @@ export function subscribeToHospitalFeed(onUpdate: (event: AmbulanceTelemetryEven
   };
 
   window.addEventListener('f2r:incoming_ambulance', handleCustomEvent);
-  window.addEventListener('storage', handleStorageEvent);
-
   if (broadcastChannel) {
     broadcastChannel.addEventListener('message', handleBroadcastMessage);
   }
 
   return () => {
     window.removeEventListener('f2r:incoming_ambulance', handleCustomEvent);
-    window.removeEventListener('storage', handleStorageEvent);
     if (broadcastChannel) {
       broadcastChannel.removeEventListener('message', handleBroadcastMessage);
     }
@@ -172,8 +108,12 @@ export function subscribeToHospitalFeed(onUpdate: (event: AmbulanceTelemetryEven
 /**
  * Generates a simulated prehospital transmission for testing the Hospital ED Monitor.
  */
-export function createMockAmbulanceTransmission(scenario: 'seizure' | 'anaphylaxis' | 'cardiac_arrest' | 'cpr' = 'seizure'): AmbulanceTelemetryEvent {
+export function createMockAmbulanceTransmission(
+  scenario: 'seizure' | 'anaphylaxis' | 'cardiac_arrest' | 'cpr' = 'seizure'
+): AmbulanceTelemetryEvent {
   const now = new Date();
+  const hlcTimestamp = nextHLCTimestamp(now.getTime());
+
   const scenarios: Record<string, Partial<ConfirmedRecord>> = {
     seizure: {
       drug: 'Midazolam',
@@ -204,18 +144,38 @@ export function createMockAmbulanceTransmission(scenario: 'seizure' | 'anaphylax
       procedureName: 'CPR (Cardiopulmonary Resuscitation)',
       drug: 'CPR (Compressions)',
       dose: 1,
-      unit: 'mg',
-      route: 'IV',
+      unit: 'N/A',
+      route: 'N/A',
       reason: 'cardiac arrest',
       rawText: 'Started immediate CPR chest compressions for unwitnessed cardiac arrest',
     },
   };
 
   const data = scenarios[scenario];
+  const intervention = data.procedureName || data.drug || 'Midazolam';
+  const eventId = computeDeterministicEventIdSync({
+    hlcTimestamp,
+    patientId: 'PAT-001',
+    intervention,
+    dose: data.dose ?? 1,
+    unit: data.unit ?? 'mg',
+    route: data.route ?? 'IV push',
+    reason: data.reason ?? 'seizure',
+    administeredAt: now.toISOString(),
+    rawText: data.rawText || '',
+  });
+
   const rec: ConfirmedRecord = {
     id: `sim-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    eventId,
+    hlcTimestamp,
+    patientId: 'PAT-001',
+    encounterId: 'PAT-001',
+    patientLabel: 'Patient 1',
+    unitInfo: 'MEDIC-04 · ALS Rescue',
+    intervention,
     drug: data.drug || 'Midazolam',
-    dose: data.dose || 2,
+    dose: data.dose ?? 2,
     unit: data.unit || 'mg',
     route: data.route || 'IV push',
     reason: data.reason || 'seizure',
@@ -229,6 +189,9 @@ export function createMockAmbulanceTransmission(scenario: 'seizure' | 'anaphylax
     timestamp: now.getTime(),
     safetyWarnings: [],
     safetyAcknowledged: false,
+    syncStatus: 'PENDING',
+    edReconciled: false,
+    isReconciled: false,
   };
 
   return broadcastConfirmedMedication(rec);

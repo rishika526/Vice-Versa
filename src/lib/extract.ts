@@ -13,12 +13,19 @@ const DRUG_LEXICON: DrugLexiconEntry[] = [
   { canonical: 'Fentanyl', aliases: ['fentanyl', 'sublimaze'] },
   { canonical: 'Naloxone', aliases: ['naloxone', 'narcan'] },
   { canonical: 'Aspirin', aliases: ['aspirin', 'asa', 'acetylsalicylic acid'] },
+  { canonical: 'Nitroglycerin', aliases: ['nitroglycerin', 'nitro', 'gtn', 'nitrostat'] },
+  { canonical: 'Amiodarone', aliases: ['amiodarone', 'cordarone'] },
+  { canonical: 'TXA (Tranexamic Acid)', aliases: ['txa', 'tranexamic acid'] },
   { canonical: 'Atropine', aliases: ['atropine', 'atropine sulfate'] },
   { canonical: 'Ondansetron', aliases: ['ondansetron', 'zofran'] },
   { canonical: 'Salbutamol', aliases: ['salbutamol', 'albuterol', 'ventolin'] },
+  { canonical: 'Ipratropium', aliases: ['ipratropium', 'atrovent'] },
   { canonical: 'Diazepam', aliases: ['diazepam', 'valium'] },
   { canonical: 'Ketamine', aliases: ['ketamine', 'ketalar'] },
-  { canonical: 'Dextrose (D50)', aliases: ['dextrose', 'd50', 'd 50', 'glucose'] },
+  { canonical: 'Dextrose (D50)', aliases: ['dextrose', 'd50', 'd 50'] },
+  { canonical: 'Oral Glucose', aliases: ['oral glucose', 'glucose gel', 'glutose'] },
+  { canonical: 'Glucagon', aliases: ['glucagon'] },
+  { canonical: 'Oxygen', aliases: ['oxygen', 'o2'] },
   { canonical: 'Normal Saline', aliases: ['normal saline', 'saline', '0.9 nacl', 'nacl'] },
 ];
 
@@ -29,10 +36,15 @@ export interface ProcedureLexiconEntry {
 
 export const PROCEDURE_LEXICON: ProcedureLexiconEntry[] = [
   { canonical: 'CPR (Cardiopulmonary Resuscitation)', aliases: ['cpr', 'chest compressions', 'cardiopulmonary resuscitation', 'compressions', 'hands-only cpr', 'cardiac massage'] },
-  { canonical: 'Defibrillation / Shock', aliases: ['defibrillation', 'defib', 'shock delivered', 'aed shock', 'defibrillated', 'shocked'] },
+  { canonical: 'Defibrillation / AED Shock', aliases: ['defibrillation', 'defib', 'shock delivered', 'aed shock', 'defibrillated', 'shocked'] },
   { canonical: 'Endotracheal Intubation', aliases: ['intubation', 'intubated', 'ett', 'endotracheal tube', 'advanced airway'] },
   { canonical: 'Bag Valve Mask (BVM) Ventilation', aliases: ['bvm', 'bag valve mask', 'bvm ventilation', 'bagging', 'ventilated'] },
-  { canonical: 'Tourniquet Application', aliases: ['tourniquet', 'applied tourniquet', 'cat tourniquet'] },
+  { canonical: 'Oxygen Therapy (NRB / Nasal Cannula)', aliases: ['oxygen therapy', 'non-rebreather', 'nrb', 'nasal cannula', 'oxygen mask'] },
+  { canonical: 'Tourniquet / Bleeding Control', aliases: ['tourniquet', 'applied tourniquet', 'cat tourniquet', 'pressure dressing', 'wound packing', 'hemostatic gauze', 'bleeding control'] },
+  { canonical: 'IV / IO Vascular Access', aliases: ['iv access', 'started iv', 'inserted iv', 'iv line', 'cannulated', 'io drill', 'ez-io'] },
+  { canonical: '12-Lead ECG Acquisition', aliases: ['12-lead', '12 lead', 'ecg', 'ekg', 'cardiac monitor'] },
+  { canonical: 'C-Spine / Trauma Splinting', aliases: ['c-collar', 'cervical collar', 'spinal immobilization', 'splint', 'splinted', 'pelvic binder', 'traction splint'] },
+  { canonical: 'Blood Glucose / Vitals Check', aliases: ['blood sugar', 'bgl', 'fingerstick', 'glucose check', 'vitals', 'blood pressure', 'pulse ox'] },
   { canonical: 'Transcutaneous Pacing', aliases: ['transcutaneous pacing', 'cardiac pacing', 'pacing', 'external pacing'] },
   { canonical: 'Synchronized Cardioversion', aliases: ['cardioversion', 'synchronized cardioversion'] },
   { canonical: 'Needle Decompression', aliases: ['needle decompression', 'chest decompression', 'needle thoracostomy'] },
@@ -45,21 +57,28 @@ const ROUTE_RULES: { route: MedRoute; regex: RegExp }[] = [
   { route: 'IV', regex: /\b(iv|intravenous|i\.v\.)\b/i },
   { route: 'IM', regex: /\b(im|intramuscular|i\.m\.)\b/i },
   { route: 'IO', regex: /\b(io|intraosseous|i\.o\.)\b/i },
-  { route: 'sublingual', regex: /\b(sublingual|sublingually|sub-lingual|s\.l\.|sl)\b/i },
+  { route: 'SC', regex: /\b(subcut|subcutaneous|sq|s\.c\.)\b/i },
+  { route: 'sublingual', regex: /\b(sublingual|sublingually|sub-lingual|s\.l\.|sl|under\s*tongue)\b/i },
   { route: 'intranasal', regex: /\b(intranasal|intranasally|intra-nasal|nasal|i\.n\.)\b/i },
   { route: 'nebulised', regex: /\b(nebulised|nebulized|nebuliser|nebulizer|neb|nebs)\b/i },
-  { route: 'oral', regex: /\b(oral|orally|by\s*mouth|po|p\.o\.)\b/i },
+  { route: 'inhaled', regex: /\b(inhaled|inhaler|mdi|puff|mask|cannula)\b/i },
+  { route: 'topical', regex: /\b(topical|topically|ointment|patch|transdermal)\b/i },
+  { route: 'oral', regex: /\b(oral|orally|chewed|by\s*mouth|po|p\.o\.)\b/i },
 ];
 
 const REASON_RULES: { reason: MedReason; regex: RegExp }[] = [
   { reason: 'seizure', regex: /\b(active\s*seizure|seizure|seizures|seizing|convulsion|convulsions|convulsing|status\s*epilepticus)\b/i },
   { reason: 'cardiac arrest', regex: /\b(cardiac\s*arrest|arrest|asystole|pulseless|code\s*blue|ventricular\s*fibrillation|v-fib)\b/i },
   { reason: 'anaphylaxis', regex: /\b(anaphylaxis|anaphylactic|severe\s*allergy|allergic\s*reaction)\b/i },
+  { reason: 'chest pain', regex: /\b(chest\s*pain|angina|myocardial\s*infarction|acs|heart\s*attack|stemi)\b/i },
   { reason: 'pain', regex: /\b(pain|severe\s*pain|acute\s*pain|analgesia)\b/i },
   { reason: 'overdose', regex: /\b(overdose|od|narcotic\s*overdose|opioid\s*overdose|opioid\s*toxicity)\b/i },
   { reason: 'low sugar', regex: /\b(low\s*sugar|hypoglycemia|hypoglycemic|hypo|low\s*blood\s*sugar)\b/i },
-  { reason: 'chest pain', regex: /\b(chest\s*pain|angina|myocardial\s*infarction|acs|heart\s*attack)\b/i },
-  { reason: 'breathing difficulty', regex: /\b(breathing\s*difficulty|shortness\s*of\s*breath|dyspnea|sob|respiratory\s*distress|asthma\s*attack|wheezing)\b/i },
+  { reason: 'breathing difficulty', regex: /\b(breathing\s*difficulty|shortness\s*of\s*breath|dyspnea|sob|respiratory\s*distress|asthma\s*attack|wheezing|hypoxia)\b/i },
+  { reason: 'trauma / bleeding', regex: /\b(trauma|bleeding|hemorrhage|laceration|fracture|mvc|accident|fall|gunshot|stabbing)\b/i },
+  { reason: 'stroke / neuro', regex: /\b(stroke|cva|fast\s*positive|facial\s*droop|slurred\s*speech|altered\s*mental|unresponsive|unconscious|syncope)\b/i },
+  { reason: 'nausea / vomiting', regex: /\b(nausea|vomiting|emesis|throwing\s*up)\b/i },
+  { reason: 'burns', regex: /\b(burn|burns|thermal\s*burn|smoke\s*inhalation)\b/i },
 ];
 
 const SPOKEN_NUMBERS: Record<string, number> = {
@@ -184,6 +203,7 @@ export function extractNote(text: string, referenceTime: Date = new Date()): Ext
     { canonical: 'mcg' as MedUnit, regex: /\b(micrograms?|mcgs?|ug)\b/i },
     { canonical: 'mg' as MedUnit, regex: /\b(milligrams?|mgs?|mg)\b/i },
     { canonical: 'ml' as MedUnit, regex: /\b(milliliters?|millilitres?|mls?|ml|ccs?|cc)\b/i },
+    { canonical: 'L/min' as MedUnit, regex: /\b(l\/min|lpm|liters?\s*per\s*minute|litres?\s*per\s*minute)\b/i },
     { canonical: 'g' as MedUnit, regex: /\b(grams?|g)\b/i },
   ];
 
@@ -197,7 +217,7 @@ export function extractNote(text: string, referenceTime: Date = new Date()): Ext
     .replace(/\bhalf\b/gi, '0.5');
 
   // Match: (<number or word>) + optional spaces + (<unit words>)
-  const doseWithUnitRegex = /\b(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*(milligrams?|mgs?|mg|micrograms?|mcgs?|ug|milliliters?|millilitres?|mls?|ml|ccs?|cc|grams?|g)\b/i;
+  const doseWithUnitRegex = /\b(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*(milligrams?|mgs?|mg|micrograms?|mcgs?|ug|milliliters?|millilitres?|mls?|ml|ccs?|cc|grams?|g|l\/min|lpm|liters?\s*per\s*minute|litres?\s*per\s*minute)\b/i;
   const matchA = doseSearchText.match(doseWithUnitRegex);
 
   if (matchA) {
@@ -259,17 +279,21 @@ export function extractNote(text: string, referenceTime: Date = new Date()): Ext
   }
 
   const hasText = normalized.length > 0;
-  const isProcedure = Boolean(detectedProcedure || (!drug && hasText));
-  const procedureName = detectedProcedure || (isProcedure ? normalized : null);
+  // Switch into Procedure Mode if a clinical procedure is matched (when no medication is specified) or no drug is extracted
+  const isProcedure = Boolean(!drug && (detectedProcedure || hasText));
+  const procedureName = isProcedure ? (detectedProcedure || normalized) : null;
 
-  // If procedure detected and no reason was explicitly extracted, default/infer reason if applicable
+  // Infer clinical reason for common resuscitation or trauma procedures when none was spoken
   if (isProcedure && !reason) {
-    if (
-      procedureName?.toLowerCase().includes('cpr') ||
-      procedureName?.toLowerCase().includes('defib') ||
-      procedureName?.toLowerCase().includes('pacing')
-    ) {
+    const procLower = procedureName?.toLowerCase() || '';
+    if (procLower.includes('cpr') || procLower.includes('defib') || procLower.includes('pacing')) {
       reason = 'cardiac arrest';
+    } else if (procLower.includes('tourniquet') || procLower.includes('bleeding') || procLower.includes('splint')) {
+      reason = 'trauma / bleeding';
+    } else if (procLower.includes('oxygen') || procLower.includes('bvm') || procLower.includes('intubation') || procLower.includes('airway')) {
+      reason = 'breathing difficulty';
+    } else if (procLower.includes('12-lead')) {
+      reason = 'chest pain';
     }
   }
 

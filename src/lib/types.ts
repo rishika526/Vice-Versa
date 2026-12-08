@@ -1,24 +1,35 @@
-export type MedUnit = 'mg' | 'mcg' | 'ml' | 'g';
+export type MedUnit = 'mg' | 'mcg' | 'ml' | 'g' | 'L/min' | 'N/A';
 
-export type MedRoute = 
-  | 'IV' 
-  | 'IV push' 
-  | 'IM' 
-  | 'IO' 
-  | 'oral' 
-  | 'sublingual' 
-  | 'intranasal' 
-  | 'nebulised';
+export type MedRoute =
+  | 'IV'
+  | 'IV push'
+  | 'IM'
+  | 'IO'
+  | 'SC'
+  | 'oral'
+  | 'sublingual'
+  | 'intranasal'
+  | 'nebulised'
+  | 'inhaled'
+  | 'topical'
+  | 'N/A'
+  | (string & {});
 
-export type MedReason = 
-  | 'seizure' 
-  | 'cardiac arrest' 
-  | 'anaphylaxis' 
-  | 'pain' 
-  | 'overdose' 
-  | 'low sugar' 
-  | 'chest pain' 
-  | 'breathing difficulty';
+export type MedReason =
+  | 'seizure'
+  | 'cardiac arrest'
+  | 'anaphylaxis'
+  | 'pain'
+  | 'overdose'
+  | 'low sugar'
+  | 'chest pain'
+  | 'breathing difficulty'
+  | 'trauma / bleeding'
+  | 'stroke / neuro'
+  | 'nausea / vomiting'
+  | 'burns'
+  | 'other medical'
+  | (string & {});
 
 export interface ExtractedRecord {
   drug: string | null;
@@ -32,6 +43,7 @@ export interface ExtractedRecord {
   timeType: 'just_now' | 'relative' | 'explicit' | 'default_now';
   isProcedure?: boolean;
   procedureName?: string | null;
+  additionalDetails?: string;
   extractedFields: {
     drug: boolean;
     dose: boolean;
@@ -66,8 +78,28 @@ export interface ExtractedNERResult extends ExtractedRecord {
   procedureName: string | null;
 }
 
+export type SyncStatus = 'PENDING' | 'SYNCED';
+
+export interface PatientEncounter {
+  id: string;
+  encounterId: string;
+  label: string;
+  unitInfo: string;
+  destination: string;
+  createdAt: string;
+  updatedAt: string;
+  status: 'active' | 'reconciled';
+}
+
 export interface ConfirmedRecord {
   id: string;
+  eventId?: string;
+  hlcTimestamp?: string;
+  patientId?: string;
+  encounterId?: string;
+  patientLabel?: string;
+  unitInfo?: string;
+  intervention?: string;
   drug: string;
   dose: number;
   unit: MedUnit;
@@ -84,6 +116,9 @@ export interface ConfirmedRecord {
   fhirResource?: any;
   isProcedure?: boolean;
   procedureName?: string | null;
+  additionalDetails?: string;
+  syncStatus?: SyncStatus;
+  edReconciled?: boolean;
   isReconciled?: boolean;
   reconciledAt?: string;
 }

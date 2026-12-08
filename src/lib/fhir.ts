@@ -1,4 +1,5 @@
 import type { ConfirmedRecord } from './types';
+import { sortRecordsByHLC } from './hlc';
 
 export function formatTimeHHMM(isoString: string): string {
   try {
@@ -27,23 +28,43 @@ export function formatTimeHHMMSS(isoString: string): string {
  * Builds standard HL7 FHIR R4 MedicationAdministration or Procedure individual resource.
  */
 export function buildFHIRMedicationAdministration(rec: ConfirmedRecord): any {
-  const hlcTimestamp = rec.administeredAt
-    ? `${new Date(rec.administeredAt).getTime()}:0001:MEDIC-04`
-    : `${rec.timestamp || Date.now()}:0001:MEDIC-04`;
+  const hlcTimestamp =
+    rec.hlcTimestamp ||
+    (rec.administeredAt
+      ? `${new Date(rec.administeredAt).getTime()}:0001:MEDIC-04`
+      : `${rec.timestamp || Date.now()}:0001:MEDIC-04`);
+
+  const identifier = [
+    {
+      system: 'urn:f2r:hlc:timestamp',
+      value: hlcTimestamp,
+    },
+    {
+      system: 'urn:f2r:device:id',
+      value: 'MEDIC-04-RIG-TABLET',
+    },
+    ...(rec.eventId
+      ? [
+          {
+            system: 'urn:f2r:event:id',
+            value: rec.eventId,
+          },
+        ]
+      : []),
+  ];
 
   return {
     resourceType: rec.isProcedure ? 'Procedure' : 'MedicationAdministration',
     id: rec.id,
-    identifier: [
-      {
-        system: 'urn:f2r:hlc:timestamp',
-        value: hlcTimestamp,
-      },
-      {
-        system: 'urn:f2r:device:id',
-        value: 'MEDIC-04-RIG-TABLET',
-      },
-    ],
+    identifier,
+    ...(rec.patientId
+      ? {
+          subject: {
+            reference: `Patient/${rec.patientId}`,
+            display: rec.patientLabel || rec.patientId,
+          },
+        }
+      : {}),
     status: 'completed',
     ...(rec.isProcedure
       ? {
@@ -91,6 +112,9 @@ export function buildFHIRMedicationAdministration(rec: ConfirmedRecord): any {
       {
         text: `Original voice/typed note: "${rec.rawText}"`,
       },
+      ...(rec.additionalDetails?.trim()
+        ? [{ text: `Other details / Patient reaction: ${rec.additionalDetails.trim()}` }]
+        : []),
     ],
   };
 }
@@ -99,6 +123,7 @@ export function buildFHIRMedicationAdministration(rec: ConfirmedRecord): any {
  * Builds standard HL7 FHIR R4 MedicationAdministration or Procedure Bundle
  */
 export function buildFHIRBundle(records: ConfirmedRecord[]): any {
+  const ordered = sortRecordsByHLC(records, 'asc');
   return {
     resourceType: 'Bundle',
     type: 'collection',
@@ -114,8 +139,8 @@ export function buildFHIRBundle(records: ConfirmedRecord[]): any {
         },
       ],
     },
-    entry: records.map((rec) => ({
-      fullUrl: `urn:uuid:${rec.id}`,
+    entry: ordered.map((rec) => ({
+      fullUrl: `urn:uuid:${rec.eventId || rec.id}`,
       resource: buildFHIRMedicationAdministration(rec),
     })),
   };
@@ -161,19 +186,27 @@ export function exportSingleFHIRJson(record: ConfirmedRecord): void {
 export function formatRunSheetSummary(records: ConfirmedRecord[]): string {
   if (records.length === 0) return 'No medication records logged.';
 
-  // Oldest first for clinical run-sheet chronology
-  const chronological = [...records].sort((a, b) => a.timestamp - b.timestamp);
+  // Strict HLC ascending order for clinical run-sheet chronology
+  const chronological = sortRecordsByHLC(records, 'asc');
+  const patientHeader = chronological[0]?.patientLabel || chronological[0]?.patientId;
 
   const lines = chronological.map((rec, i) => {
     const timeStr = formatTimeHHMM(rec.administeredAt);
-    return `${i + 1}. [${timeStr}] ${rec.drug} ${rec.dose} ${rec.unit} via ${rec.route} — Indication: ${rec.reason} (Audit Hash: ${rec.hash.slice(0, 8)})`;
+    const detailsNote = rec.additionalDetails?.trim() ? ` | Notes: ${rec.additionalDetails.trim()}` : '';
+    if (rec.isProcedure) {
+      return `${i + 1}. [${timeStr}] Procedure: ${rec.procedureName || rec.drug} — Indication: ${rec.reason}${detailsNote}`;
+    }
+    const dosePart = rec.unit === 'N/A' ? '' : ` ${rec.dose} ${rec.unit}`;
+    const routePart = rec.route && rec.route !== 'N/A' ? ` via ${rec.route}` : '';
+    return `${i + 1}. [${timeStr}] ${rec.drug}${dosePart}${routePart} — Indication: ${rec.reason}${detailsNote}`;
   });
 
   return [
     `=== F2R PARAMEDIC MEDICATION RUN-SHEET ===`,
     `Generated: ${new Date().toLocaleString()}`,
-    `Total Administrations: ${records.length}`,
-    `Tamper-Evident Hash Chain: Verified`,
+    ...(patientHeader ? [`Patient: ${patientHeader}`] : []),
+    `Unit: MEDIC-04`,
+    `Total Interventions: ${records.length}`,
     `------------------------------------------`,
     ...lines,
     `==========================================`,

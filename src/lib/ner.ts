@@ -178,7 +178,7 @@ export function tokenizeAndTag(
 
   // Tag Procedure if in Procedure Mode
   if (isProcedure) {
-    const procRegex = /\b(cpr|chest\s*compressions?|cardiopulmonary\s*resuscitation|defibrillat(?:ion|ed|or)?|defib|shock(?:ed)?|intubat(?:ion|ed)?|advanced\s*airway|ett|endotracheal\s*tube|bvm|bag\s*valve\s*mask|tourniquet|pacing|cardioversion|suction(?:ing)?|i-?gel)\b/gi;
+    const procRegex = /\b(cpr|chest\s*compressions?|cardiopulmonary\s*resuscitation|defibrillat(?:ion|ed|or)?|defib|shock(?:ed)?|intubat(?:ion|ed)?|advanced\s*airway|ett|endotracheal\s*tube|bvm|bag\s*valve\s*mask|tourniquet|pressure\s*dressing|wound\s*packing|pacing|cardioversion|suction(?:ing)?|i-?gel|non-rebreather|nrb|nasal\s*cannula|12-?lead|ec?g|c-collar|cervical\s*collar|splint(?:ed)?|blood\s*sugar|bgl|iv\s*access)\b/gi;
     let m: RegExpExecArray | null;
     let matchedAny = false;
     while ((m = procRegex.exec(text)) !== null) {
@@ -202,10 +202,10 @@ export function tokenizeAndTag(
     }
   }
 
-  // 1. Tag Drug (if not already procedure or if drug present)
+  // 1. Tag Drug (if present)
   if (drug) {
-    // Check canonical name or common aliases
-    const drugPattern = new RegExp(`\\b${drug.toLowerCase()}\\b|\\b(versed|adrenaline|epi|morphine|sublimaze|narcan|asa|aspirin|zofran|albuterol|ventolin|valium|ketalar|d50|dextrose|saline|nacl)\\b`, 'gi');
+    const escapedDrug = drug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const drugPattern = new RegExp(`\\b${escapedDrug.toLowerCase()}\\b|\\b(versed|adrenaline|epi|morphine|sublimaze|narcan|asa|aspirin|nitro|gtn|txa|cordarone|zofran|albuterol|ventolin|atrovent|valium|ketalar|d50|dextrose|oral glucose|glucagon|oxygen|o2|saline|nacl)\\b`, 'gi');
     let m: RegExpExecArray | null;
     while ((m = drugPattern.exec(text)) !== null) {
       spans.push({
@@ -220,15 +220,19 @@ export function tokenizeAndTag(
 
   // 2. Tag Route
   if (route) {
-    const routeRegexMap: Record<MedRoute, RegExp> = {
+    const routeRegexMap: Partial<Record<string, RegExp>> = {
       'IV push': /\b(iv\s*push|intravenous\s*push|i\.v\.\s*push)\b/i,
       'IV': /\b(iv|intravenous|i\.v\.)\b/i,
       'IM': /\b(im|intramuscular|i\.m\.)\b/i,
       'IO': /\b(io|intraosseous|i\.o\.)\b/i,
-      'sublingual': /\b(sublingual|sublingually|sub-lingual|s\.l\.|sl)\b/i,
+      'SC': /\b(subcut|subcutaneous|sq|s\.c\.)\b/i,
+      'sublingual': /\b(sublingual|sublingually|sub-lingual|s\.l\.|sl|under\s*tongue)\b/i,
       'intranasal': /\b(intranasal|intranasally|intra-nasal|nasal|i\.n\.)\b/i,
       'nebulised': /\b(nebulised|nebulized|nebuliser|nebulizer|neb|nebs)\b/i,
-      'oral': /\b(oral|orally|by\s*mouth|po|p\.o\.)\b/i,
+      'inhaled': /\b(inhaled|inhaler|mdi|puff|mask|cannula)\b/i,
+      'topical': /\b(topical|topically|ointment|patch|transdermal)\b/i,
+      'oral': /\b(oral|orally|chewed|by\s*mouth|po|p\.o\.)\b/i,
+      'N/A': /\b(n\/a|none)\b/i,
     };
 
     const reg = routeRegexMap[route];
@@ -248,7 +252,7 @@ export function tokenizeAndTag(
   // 3. Tag Dose & Unit
   if (dose !== null || unit !== null) {
     // Look for spoken or numeric dose in text
-    const doseRegex = /\b(zero\s*point\s*five|point\s*five|one\s*point\s*five|two\s*point\s*five|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+(?:\.\d+)?)\s*(?:milligrams?|milligrammes?|mg|micrograms?|microgrammes?|mcg|milliliters?|millilitres?|ml|grams?|g)?\b/i;
+    const doseRegex = /\b(zero\s*point\s*five|point\s*five|one\s*point\s*five|two\s*point\s*five|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+(?:\.\d+)?)\s*(?:milligrams?|milligrammes?|mg|micrograms?|microgrammes?|mcg|milliliters?|millilitres?|ml|grams?|g|l\/min|lpm|liters?\s*per\s*minute)?\b/i;
     const match = text.match(doseRegex);
     if (match && match.index !== undefined && match[0].trim().length > 0) {
       // Avoid tagging pure numbers if they correspond to time
@@ -266,7 +270,7 @@ export function tokenizeAndTag(
 
   // 4. Tag Reason
   if (reason) {
-    const reasonRegex = /\b(active\s*seizure|seizure|seizures|seizing|cardiac\s*arrest|asystole|anaphylaxis|anaphylactic|severe\s*pain|pain|overdose|opioid\s*overdose|low\s*sugar|hypoglycemia|chest\s*pain|breathing\s*difficulty|shortness\s*of\s*breath|asthma\s*attack)\b/i;
+    const reasonRegex = /\b(active\s*seizure|seizure|seizures|seizing|cardiac\s*arrest|asystole|anaphylaxis|anaphylactic|severe\s*pain|pain|overdose|opioid\s*overdose|low\s*sugar|hypoglycemia|chest\s*pain|breathing\s*difficulty|shortness\s*of\s*breath|asthma\s*attack|trauma|bleeding|hemorrhage|stroke|cva|nausea|vomiting|burns?)\b/i;
     const match = text.match(reasonRegex);
     if (match && match.index !== undefined) {
       spans.push({

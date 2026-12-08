@@ -8,24 +8,27 @@ export default {
     extend: {
       colors: {
         teal: {
-          50: '#F0FDFA',
-          100: '#CCFBF1',
-          200: '#99F6E4',
-          300: '#5EEAD4',
-          400: '#2DD4BF',
-          500: '#14B8A6',
-          600: '#0E7C86', // Custom medical teal
-          700: '#0F766E',
-          800: '#115E59',
-          900: '#134E4A',
-          950: '#042F2E',
+          50: '#EFFCFB',
+          100: '#CCF7F3',
+          200: '#99EEE7',
+          300: '#5CDCD3',
+          400: '#26C2B8',
+          500: '#0D9488',
+          600: '#0B6E75',
+          700: '#0B5A61',
+          800: '#10494F',
+          900: '#123D42',
+          950: '#042529',
         },
         slate: {
-          850: '#1E293B',
+          850: '#172030',
+          950: '#080D16',
         }
       },
       fontFamily: {
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        display: ['"Plus Jakarta Sans"', 'Inter', 'system-ui', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       }
     },
   },
