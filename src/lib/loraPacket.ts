@@ -80,6 +80,12 @@ export type DecodedPacket =
       rawWire: string;
     }
   | {
+      kind: 'codebook';
+      seq: number;
+      base64: string;
+      rawWire: string;
+    }
+  | {
       kind: 'chunk';
       seq: number;
       msgId: string;
@@ -243,6 +249,29 @@ export function encodeParamedicNotePackets(
   return { packets, nextSeq: startSeq + total, mode: 'chunked' };
 }
 
+export function encodeCodebookRadioPackets(
+  base64Payload: string,
+  startSeq: number
+): { packets: string[]; nextSeq: number; mode: 'codebook-single' | 'codebook-chunked' } {
+  const cleanB64 = base64Payload.trim();
+  if (!cleanB64) {
+    throw new Error('Encrypted codebook packet is empty');
+  }
+
+  const singleWire = signFrame(`L1|B|${startSeq}|${cleanB64}`);
+  if (utf8ByteLength(singleWire) <= MAX_PACKET_BYTES) {
+    return { packets: [singleWire], nextSeq: startSeq + 1, mode: 'codebook-single' };
+  }
+
+  const marked = `CB1:${cleanB64}`;
+  const chunked = encodeParamedicNotePackets(marked, startSeq);
+  return {
+    packets: chunked.packets,
+    nextSeq: chunked.nextSeq,
+    mode: 'codebook-chunked',
+  };
+}
+
 export function corruptWireFrameCrc(wire: string): string {
   const lastPipe = wire.lastIndexOf('|');
   if (lastPipe === -1) return `${wire}BAD`;
@@ -322,6 +351,15 @@ export function decodeWireFrame(rawWire: string): DecodedPacket {
     };
   }
 
+  if (type === 'B') {
+    return {
+      kind: 'codebook',
+      seq,
+      base64: parts.slice(3).join('|'),
+      rawWire: trimmed,
+    };
+  }
+
   if (type === 'C') {
     if (parts.length < 6) {
       throw new Error('Malformed chunk packet');
@@ -371,6 +409,7 @@ export class AcousticPacketReceiver {
     status: 'VALID' | 'CORRUPTED';
     telemetry?: SimLoraTelemetry;
     completedNote?: { seq: number; text: string; compressed: boolean };
+    completedCodebook?: { seq: number; base64: string };
     lostDelta: number;
     error?: string;
   } {
@@ -408,7 +447,45 @@ export class AcousticPacketReceiver {
         return { status: 'VALID', telemetry: decoded.telemetry, lostDelta };
       }
 
+      if (decoded.kind === 'codebook') {
+        this.packetLog.unshift({
+          id: `rx-${now}-${decoded.seq}`,
+          timestamp: now,
+          status: 'VALID',
+          seq: decoded.seq,
+          detail: `Encrypted Codebook #${decoded.seq} (${decoded.base64.length} B)`,
+          rawWire,
+        });
+        return {
+          status: 'VALID',
+          completedCodebook: {
+            seq: decoded.seq,
+            base64: decoded.base64,
+          },
+          lostDelta,
+        };
+      }
+
       if (decoded.kind === 'note') {
+        if (decoded.text.startsWith('CB1:')) {
+          const base64 = decoded.text.slice(4);
+          this.packetLog.unshift({
+            id: `rx-${now}-${decoded.seq}`,
+            timestamp: now,
+            status: 'VALID',
+            seq: decoded.seq,
+            detail: `Encrypted Codebook #${decoded.seq} (${base64.length} B)`,
+            rawWire,
+          });
+          return {
+            status: 'VALID',
+            completedCodebook: {
+              seq: decoded.seq,
+              base64,
+            },
+            lostDelta,
+          };
+        }
         this.packetLog.unshift({
           id: `rx-${now}-${decoded.seq}`,
           timestamp: now,
@@ -451,11 +528,23 @@ export class AcousticPacketReceiver {
           assembled.push(entry.parts.get(p) ?? '');
         }
         this.chunkBuffers.delete(decoded.msgId);
+        const fullText = assembled.join('');
+        if (fullText.startsWith('CB1:')) {
+          const base64 = fullText.slice(4);
+          return {
+            status: 'VALID',
+            completedCodebook: {
+              seq: decoded.seq,
+              base64,
+            },
+            lostDelta,
+          };
+        }
         return {
           status: 'VALID',
           completedNote: {
             seq: decoded.seq,
-            text: assembled.join(''),
+            text: fullText,
             compressed: false,
           },
           lostDelta,

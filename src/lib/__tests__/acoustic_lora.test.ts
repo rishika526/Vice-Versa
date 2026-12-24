@@ -12,11 +12,13 @@ import {
   MAX_CHUNKS,
   MAX_PACKET_BYTES,
   corruptWireFrameCrc,
+  encodeCodebookRadioPackets,
   encodeParamedicNotePackets,
   encodeTelemetryPacket,
   generateSimLoraTelemetry,
   utf8ByteLength,
 } from '../loraPacket';
+import { receiveAndSyncPacket, sendTier1Packet } from '../../codebook/bridge';
 import { normalizeMedicalTranscript } from '../medicalTranscript';
 
 async function decodePcm48kInWasm(pcm48k: Float32Array): Promise<string[]> {
@@ -148,5 +150,48 @@ describe('F2R Acoustic LoRa + ggwave 48 kHz WASM suite', () => {
     expect(gapRes.status).toBe('VALID');
     expect(gapRes.lostDelta).toBe(1);
     expect(rx.lostCount).toBe(1);
+  });
+
+  it('encrypts a Tier1 codebook packet, chunks for VHF radio, and hydrates on RX', async () => {
+    const sent = await sendTier1Packet({
+      unitId: 'MEDIC-04 · ALS',
+      patientId: 'P09',
+      priority: 'CRITICAL',
+      medName: 'Midazolam',
+      doseVal: 2,
+      unit: 'mg',
+      route: 'IV Push',
+      indication: 'Seizure',
+      givenAtSec: 1735000000,
+    });
+
+    const enc = encodeCodebookRadioPackets(sent.base64, 20);
+    expect(enc.packets.length).toBeGreaterThanOrEqual(1);
+    for (const p of enc.packets) {
+      expect(utf8ByteLength(p)).toBeLessThanOrEqual(MAX_PACKET_BYTES);
+    }
+
+    // Round-trip the first frame through ggwave 48 kHz WASM and all frames through receiver
+    const pcm = await encodeTextToPcm48k(enc.packets[0], 'AUDIBLE_FAST', 60);
+    const decodedFirst = await decodePcm48kInWasm(pcm);
+    expect(decodedFirst).toEqual([enc.packets[0]]);
+
+    const rx = new AcousticPacketReceiver();
+    let recoveredB64: string | undefined;
+    for (const p of enc.packets) {
+      const res = rx.ingestWire(p);
+      expect(res.status).toBe('VALID');
+      if (res.completedCodebook) {
+        recoveredB64 = res.completedCodebook.base64;
+      }
+    }
+    expect(recoveredB64).toBe(sent.base64);
+
+    const hydrated = await receiveAndSyncPacket(recoveredB64);
+    expect(hydrated.patientKey).toBe('MEDIC-04-P09');
+    expect(hydrated.priority).toBe('CRITICAL');
+    expect(hydrated.doseDisplay).toBe('2 mg');
+    expect(hydrated.routeDisplay).toBe('IV Push');
+    expect(hydrated.indicationDisplay).toBe('Seizure');
   });
 });

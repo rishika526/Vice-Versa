@@ -17,6 +17,7 @@ import {
   type AcousticProtocolKey,
 } from '../lib/acousticModem';
 import {
+  encodeCodebookRadioPackets,
   encodeParamedicNotePackets,
   utf8ByteLength,
 } from '../lib/loraPacket';
@@ -29,6 +30,8 @@ export interface AcousticTxPanelProps {
   isVoiceListening?: boolean;
   isVoiceTranscribing?: boolean;
   latestConfirmedSummary?: string;
+  codebookPacket?: string | null;
+  onEnsureCodebookPacket?: () => Promise<string | null>;
   compact?: boolean;
 }
 
@@ -39,9 +42,14 @@ export const AcousticTxPanel: React.FC<AcousticTxPanelProps> = ({
   isVoiceListening = false,
   isVoiceTranscribing = false,
   latestConfirmedSummary,
+  codebookPacket = null,
+  onEnsureCodebookPacket,
   compact = false,
 }) => {
   const [seq, setSeq] = useState<number>(1);
+  const [txMode, setTxMode] = useState<'codebook' | 'text'>(() =>
+    codebookPacket ? 'codebook' : 'text'
+  );
   const [protocol, setProtocol] = useState<AcousticProtocolKey>('AUDIBLE_NORMAL');
   const [volume, setVolume] = useState<number>(55);
   const [isSending, setIsSending] = useState<boolean>(false);
@@ -82,6 +90,12 @@ export const AcousticTxPanel: React.FC<AcousticTxPanelProps> = ({
   };
 
   useEffect(() => {
+    if (codebookPacket) {
+      setTxMode('codebook');
+    }
+  }, [codebookPacket]);
+
+  useEffect(() => {
     if (showSettings && lastSamplesRef.current) {
       drawWaveform(lastSamplesRef.current);
     }
@@ -89,13 +103,16 @@ export const AcousticTxPanel: React.FC<AcousticTxPanelProps> = ({
 
   const encodedPreview = useMemo(() => {
     try {
+      if (txMode === 'codebook' && codebookPacket) {
+        return encodeCodebookRadioPackets(codebookPacket, seq);
+      }
       const normalized = normalizeMedicalTranscript(effectiveText);
       if (!normalized) return { packets: [], nextSeq: seq, mode: 'empty' as const };
       return encodeParamedicNotePackets(normalized, seq);
     } catch {
       return { packets: [], nextSeq: seq, mode: 'error' as const };
     }
-  }, [seq, effectiveText]);
+  }, [seq, effectiveText, txMode, codebookPacket]);
 
   const stopVoiceMicIfActive = () => {
     if (isVoiceListening && onToggleVoiceMic) {
@@ -138,6 +155,14 @@ export const AcousticTxPanel: React.FC<AcousticTxPanelProps> = ({
 
   const handleSend = async () => {
     if (isSending) return;
+    if (txMode === 'codebook' && !codebookPacket && onEnsureCodebookPacket) {
+      const generated = await onEnsureCodebookPacket();
+      if (generated) {
+        const built = encodeCodebookRadioPackets(generated, seq);
+        await transmitPackets(built.packets, built.nextSeq);
+        return;
+      }
+    }
     await transmitPackets(encodedPreview.packets, encodedPreview.nextSeq);
   };
 
@@ -159,10 +184,36 @@ export const AcousticTxPanel: React.FC<AcousticTxPanelProps> = ({
             className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1.5"
           >
             <Radio className="w-3.5 h-3.5 text-teal-600" />
-            <span>Clinical Summary</span>
+            <span>{txMode === 'codebook' ? 'Encrypted Codebook' : 'Clinical Summary'}</span>
           </label>
           <div className="flex items-center gap-1.5">
-            {latestConfirmedSummary && !liveNoteText && (
+            {(codebookPacket || onEnsureCodebookPacket) && (
+              <div className="inline-flex rounded-full bg-slate-100 p-0.5 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setTxMode('codebook')}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition-colors ${
+                    txMode === 'codebook'
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Codebook
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTxMode('text')}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition-colors ${
+                    txMode === 'text'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Text
+                </button>
+              </div>
+            )}
+            {latestConfirmedSummary && !liveNoteText && txMode === 'text' && (
               <span className="text-[10px] font-semibold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full">
                 Synced
               </span>
@@ -193,14 +244,36 @@ export const AcousticTxPanel: React.FC<AcousticTxPanelProps> = ({
             )}
           </div>
         </div>
-        <textarea
-          id="acoustic-tx-message"
-          rows={2}
-          value={effectiveText}
-          onChange={(e) => onLiveNoteTextChange(e.target.value)}
-          placeholder="Logged clinical summary appears here for offline audio transmission..."
-          className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 resize-none"
-        />
+        {txMode === 'codebook' ? (
+          <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-teal-900">
+                {codebookPacket
+                  ? `NRCeS Codebook · AES-256-GCM (${codebookPacket.length} B)`
+                  : 'Codebook packet will auto-pack on transmit'}
+              </span>
+              {encodedPreview.packets.length > 0 && (
+                <span className="text-[10px] font-mono font-bold text-teal-700">
+                  {encodedPreview.packets.length} frame{encodedPreview.packets.length === 1 ? '' : 's'}
+                </span>
+              )}
+            </div>
+            {effectiveText && (
+              <p className="text-[11px] text-teal-800/80 line-clamp-2">
+                {effectiveText}
+              </p>
+            )}
+          </div>
+        ) : (
+          <textarea
+            id="acoustic-tx-message"
+            rows={2}
+            value={effectiveText}
+            onChange={(e) => onLiveNoteTextChange(e.target.value)}
+            placeholder="Logged clinical summary appears here for offline audio transmission..."
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 resize-none"
+          />
+        )}
       </div>
 
       <div className="flex items-center gap-2">
@@ -208,9 +281,17 @@ export const AcousticTxPanel: React.FC<AcousticTxPanelProps> = ({
           id="btn-transmit-vhf-radio"
           type="button"
           onClick={handleSend}
-          disabled={isSending || encodedPreview.packets.length === 0}
+          disabled={
+            isSending ||
+            (txMode === 'codebook'
+              ? encodedPreview.packets.length === 0 && !onEnsureCodebookPacket
+              : encodedPreview.packets.length === 0)
+          }
           className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all min-h-[40px] ${
-            isSending || encodedPreview.packets.length === 0
+            isSending ||
+            (txMode === 'codebook'
+              ? encodedPreview.packets.length === 0 && !onEnsureCodebookPacket
+              : encodedPreview.packets.length === 0)
               ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
               : 'bg-teal-700 hover:bg-teal-800 text-white shadow-xs active:scale-[0.98]'
           }`}

@@ -1303,8 +1303,15 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
             />
           </section>
 
-          {/* 1B. Acoustic Radio Receiver (VHF) — Untouched backend/decoding */}
-          <AcousticRxPanel />
+          {/* 1B. Acoustic Radio Receiver (VHF) */}
+          <AcousticRxPanel
+            onDecodedCodebook={async ({ base64 }) => {
+              const rec = await receiveAndSyncPacket(base64);
+              setTier1Decrypted(loadEdTier1Records());
+              setTier1Ciphertext(peekOutboxPacket());
+              return rec;
+            }}
+          />
 
           {/* 1C. Encrypted Patient QR Receiver */}
           <EDQRScannerPanel

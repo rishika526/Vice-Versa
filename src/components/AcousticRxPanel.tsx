@@ -21,6 +21,10 @@ import {
   type PacketLogEntry,
   type SimLoraTelemetry,
 } from '../lib/loraPacket';
+import {
+  receiveAndSyncPacket,
+  type EdHandoverRecord,
+} from '../codebook/bridge';
 import { AcousticTelemetryCharts } from './AcousticTelemetryCharts';
 
 interface DecodedNoteItem {
@@ -28,11 +32,16 @@ interface DecodedNoteItem {
   seq: number;
   text: string;
   compressed: boolean;
+  isCodebook?: boolean;
   receivedAt: string;
 }
 
 export interface AcousticRxPanelProps {
   onDecodedNote?: (note: { seq: number; text: string }) => void;
+  onDecodedCodebook?: (payload: {
+    seq: number;
+    base64: string;
+  }) => Promise<EdHandoverRecord | void> | void;
 }
 
 const INITIAL_DIAGNOSTICS: RxDiagnosticsSnapshot = {
@@ -48,7 +57,10 @@ const INITIAL_DIAGNOSTICS: RxDiagnosticsSnapshot = {
   autoGainControl: null,
 };
 
-export const AcousticRxPanel: React.FC<AcousticRxPanelProps> = ({ onDecodedNote }) => {
+export const AcousticRxPanel: React.FC<AcousticRxPanelProps> = ({
+  onDecodedNote,
+  onDecodedCodebook,
+}) => {
   const [devices, setDevices] = useState<AudioInputDeviceOption[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [isListening, setIsListening] = useState<boolean>(false);
@@ -175,6 +187,37 @@ export const AcousticRxPanel: React.FC<AcousticRxPanelProps> = ({ onDecodedNote 
 
           if (result.telemetry) {
             setTelemetryHistory((prev) => [...prev, result.telemetry!].slice(-40));
+          }
+          if (result.completedCodebook) {
+            const { seq: cbSeq, base64 } = result.completedCodebook;
+            void (async () => {
+              try {
+                const hydrated = onDecodedCodebook
+                  ? await onDecodedCodebook({ seq: cbSeq, base64 })
+                  : await receiveAndSyncPacket(base64);
+                const summary = hydrated
+                  ? `[Codebook ${hydrated.priority}] ${hydrated.patientKey} · ${hydrated.drugName}${hydrated.doseDisplay ? ` ${hydrated.doseDisplay}` : ''}${hydrated.routeDisplay ? ` ${hydrated.routeDisplay}` : ''} (${hydrated.crewStatus})`
+                  : `Encrypted Codebook Packet (${base64.length} B) decrypted & synced`;
+                const item: DecodedNoteItem = {
+                  id: `cb-${Date.now()}-${cbSeq}`,
+                  seq: cbSeq,
+                  text: summary,
+                  compressed: true,
+                  isCodebook: true,
+                  receivedAt: new Date().toLocaleTimeString(),
+                };
+                setNotes((prev) => [item, ...prev]);
+                if (autoSpeakRef.current) {
+                  speakOffline(summary);
+                }
+              } catch (err) {
+                setErrorMsg(
+                  err instanceof Error
+                    ? `Codebook decrypt failed: ${err.message}`
+                    : 'Codebook decrypt failed'
+                );
+              }
+            })();
           }
           if (result.completedNote) {
             const item: DecodedNoteItem = {

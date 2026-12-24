@@ -39,7 +39,7 @@ import {
   revokePatientQRToken,
   type GeneratedQRResult,
 } from '../lib/qrHandover';
-import { peekOutboxPacket } from '../codebook/bridge';
+import { peekOutboxPacket, sendTier1Packet } from '../codebook/bridge';
 import { formatInterventionDisplay, formatTimeHHMM } from '../lib/fhir';
 import type {
   ConfirmedRecord,
@@ -157,6 +157,41 @@ export const ThreeChannelTransferPanel: React.FC<ThreeChannelTransferPanelProps>
       window.removeEventListener('storage', onStorage);
     };
   }, [refreshChannelStatus]);
+
+  const ensureCodebookPacket = useCallback(async (): Promise<string | null> => {
+    const existing = peekOutboxPacket();
+    if (existing) {
+      setOutboxCiphertext(existing);
+      return existing;
+    }
+    const latest = records[records.length - 1];
+    if (!latest) return null;
+    try {
+      const parsedDose =
+        typeof latest.dose === 'number'
+          ? latest.dose
+          : Number.parseFloat(String(latest.dose ?? ''));
+      const givenAtSec = latest.administeredAt
+        ? Math.floor(new Date(latest.administeredAt).getTime() / 1000)
+        : null;
+      const sent = await sendTier1Packet({
+        unitId: 'MEDIC-04 · ALS',
+        patientId: activePatient?.id || 'P01',
+        priority: priority === 'CRITICAL' ? 'CRITICAL' : 'URGENT',
+        medName: formatInterventionDisplay(latest),
+        doseVal: Number.isFinite(parsedDose) ? parsedDose : null,
+        unit: latest.unit && latest.unit !== 'N/A' ? latest.unit : '',
+        route: latest.route && latest.route !== 'N/A' ? latest.route : '',
+        indication: latest.reason ?? '',
+        givenAtSec: Number.isFinite(givenAtSec) ? givenAtSec : null,
+      });
+      setOutboxCiphertext(sent.base64);
+      return sent.base64;
+    } catch (err) {
+      console.error('Failed to build codebook packet for radio:', err);
+      return null;
+    }
+  }, [records, activePatient, priority]);
 
   const handleInitiateHandover = async () => {
     if (!activePatient) return;
@@ -478,6 +513,8 @@ export const ThreeChannelTransferPanel: React.FC<ThreeChannelTransferPanelProps>
             liveNoteText={radioMessage}
             onLiveNoteTextChange={setRadioMessage}
             latestConfirmedSummary={defaultRadioSummary}
+            codebookPacket={outboxCiphertext}
+            onEnsureCodebookPacket={records.length > 0 ? ensureCodebookPacket : undefined}
           />
         </div>
 

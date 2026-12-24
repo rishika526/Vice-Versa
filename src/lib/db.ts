@@ -333,13 +333,24 @@ export async function getAllShifts(): Promise<ParamedicShift[]> {
 /**
  * Ensures an active paramedic shift exists; never expires automatically across midnight while active.
  */
+let activeShiftInitPromise: Promise<ParamedicShift> | null = null;
+let defaultPatientInitPromise: Promise<PatientEncounter> | null = null;
+
 export async function ensureActiveShift(
   paramedicId: string = DEFAULT_PARAMEDIC_ID,
   unitId: string = DEFAULT_UNIT
 ): Promise<ParamedicShift> {
-  const existing = await getActiveShift();
-  if (existing) return existing;
-  return startShift(paramedicId, unitId);
+  if (activeShiftInitPromise) return activeShiftInitPromise;
+  activeShiftInitPromise = (async () => {
+    const existing = await getActiveShift();
+    if (existing) return existing;
+    return startShift(paramedicId, unitId);
+  })();
+  try {
+    return await activeShiftInitPromise;
+  } finally {
+    activeShiftInitPromise = null;
+  }
 }
 
 /**
@@ -452,6 +463,16 @@ export async function endShift(shiftId?: string): Promise<{
  * Ensures at least one patient encounter exists in the active shift and returns the active patient.
  */
 export async function ensureDefaultPatient(): Promise<PatientEncounter> {
+  if (defaultPatientInitPromise) return defaultPatientInitPromise;
+  defaultPatientInitPromise = ensureDefaultPatientImpl();
+  try {
+    return await defaultPatientInitPromise;
+  } finally {
+    defaultPatientInitPromise = null;
+  }
+}
+
+async function ensureDefaultPatientImpl(): Promise<PatientEncounter> {
   const db = getDB();
   const activeShift = await ensureActiveShift();
 
