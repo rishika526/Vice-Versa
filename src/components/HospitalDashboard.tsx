@@ -270,12 +270,12 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
 }) => {
   const edActor: AuthenticatedClinician = authenticatedUser
     ? {
-        userId: authenticatedUser.userId,
-        displayName: authenticatedUser.fullName,
-        role: 'ED_PHYSICIAN',
-        authenticatedAt: new Date().toISOString(),
-        sessionType: 'local-demo-auth',
-      }
+      userId: authenticatedUser.userId,
+      displayName: authenticatedUser.fullName,
+      role: 'ED_PHYSICIAN',
+      authenticatedAt: new Date().toISOString(),
+      sessionType: 'local-demo-auth',
+    }
     : DEFAULT_ED_ACTOR;
   const [currentAlert, setCurrentAlert] = useState<AmbulanceTelemetryEvent | null>(initialAlert || null);
   const [isFlashing, setIsFlashing] = useState<boolean>(Boolean(initialAlert));
@@ -443,8 +443,8 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
   const activeAlertRecords: ConfirmedRecord[] = currentAlert?.records?.length
     ? sortRecordsByHLC(currentAlert.records, 'asc')
     : activeAlertRecord
-    ? [activeAlertRecord]
-    : [];
+      ? [activeAlertRecord]
+      : [];
 
   const missingAlertRecords = activeAlertRecords.filter(
     (ar) =>
@@ -618,11 +618,10 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
                 if (next) playAlertSound();
               }}
               title={soundEnabled ? "Alert Chime On" : "Alert Chime Muted"}
-              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all border min-h-[36px] active:scale-95 ${
-                soundEnabled
-                  ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
-                  : "bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-200"
-              }`}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all border min-h-[36px] active:scale-95 ${soundEnabled
+                ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                : "bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-200"
+                }`}
             >
               {soundEnabled ? (
                 <Bell className="w-3.5 h-3.5 text-amber-400" />
@@ -717,19 +716,17 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         {currentAlert && activeAlertRecord ? (
           <section
             id="incoming-ambulance-card"
-            className={`rounded-3xl transition-all duration-300 overflow-hidden relative select-text print:hidden ${
-              isFlashing
-                ? "ed-panel border-2 animate-hospital-beacon"
-                : "ed-panel border border-white/[0.1]"
-            }`}
+            className={`rounded-3xl transition-all duration-300 overflow-hidden relative select-text print:hidden ${isFlashing
+              ? "ed-panel border-2 animate-hospital-beacon"
+              : "ed-panel border border-white/[0.1]"
+              }`}
           >
             {/* Priority Handover Banner */}
             <div
-              className={`px-4 sm:px-7 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b select-text ${
-                isFlashing
-                  ? "bg-gradient-to-r from-amber-500/15 via-rose-500/10 to-transparent border-amber-500/30 text-amber-200"
-                  : "bg-white/[0.03] border-white/[0.08] text-slate-200"
-              }`}
+              className={`px-4 sm:px-7 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b select-text ${isFlashing
+                ? "bg-gradient-to-r from-amber-500/15 via-rose-500/10 to-transparent border-amber-500/30 text-amber-200"
+                : "bg-white/[0.03] border-white/[0.08] text-slate-200"
+                }`}
             >
               <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap select-text">
                 <span className="relative flex h-3 w-3">
@@ -737,9 +734,8 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
                   )}
                   <span
-                    className={`relative inline-flex rounded-full h-3 w-3 ${
-                      isFlashing ? "bg-amber-400" : "bg-emerald-400"
-                    }`}
+                    className={`relative inline-flex rounded-full h-3 w-3 ${isFlashing ? "bg-amber-400" : "bg-emerald-400"
+                      }`}
                   />
                 </span>
                 <div className="flex items-center gap-2 select-text">
@@ -1105,9 +1101,8 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
               {/* Clean Clinical Handover Record Actions */}
               <div className="border border-white/[0.08] rounded-2xl bg-black/40 select-text">
                 <div
-                  className={`bg-white/[0.03] px-4 py-3 ${
-                    showDetails ? "rounded-t-2xl" : "rounded-2xl"
-                  } flex items-center justify-between flex-wrap gap-2 select-text`}
+                  className={`bg-white/[0.03] px-4 py-3 ${showDetails ? "rounded-t-2xl" : "rounded-2xl"
+                    } flex items-center justify-between flex-wrap gap-2 select-text`}
                 >
                   <div className="flex items-center gap-2 select-text">
                     <FileText className="w-4 h-4 text-teal-400" />
@@ -1195,9 +1190,9 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          <div className="space-y-4">
             {/* Receiver 1: VHF Radio & Codebook Receiver (includes compact Local / Network Synced Packet tab) */}
-            <div className="xl:col-span-7 space-y-3">
+            <div className="w-full space-y-3">
               <AcousticRxPanel
                 onCodebookDecrypted={() => {
                   setTier1Decrypted(loadEdTier1Records());
@@ -1212,8 +1207,8 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
                         {tier1Decrypted.length > 0 && !tier1Ciphertext
                           ? 'Decrypted & Loaded'
                           : tier1Ciphertext
-                          ? `Encrypted Local / Network Packet Waiting · ${tier1Ciphertext.length} bytes`
-                          : 'Waiting for a local / network encrypted handover packet'}
+                            ? `Encrypted Local / Network Packet Waiting · ${tier1Ciphertext.length} bytes`
+                            : 'Waiting for a local / network encrypted handover packet'}
                       </p>
 
                       <div className="flex items-center gap-2">
@@ -1303,8 +1298,8 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
               />
             </div>
 
-            {/* Receiver 2: Encrypted Offline QR Receiver (100% intact) */}
-            <div className="xl:col-span-5">
+            {/* Receiver 2: Encrypted Offline QR Receiver (100% intact, full width below Receiver 1) */}
+            <div className="w-full">
               <EDQRScannerPanel
                 actor={edActor}
                 onScannedIntoHub={() => void refreshRecords()}
@@ -1425,21 +1420,21 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
               const latestV = h.clinicalProfile.vitals[0];
               const vitalsLine = latestV
                 ? [
-                    latestV.bloodPressureSystolic || latestV.bloodPressureDiastolic
-                      ? `BP ${latestV.bloodPressureSystolic ?? '--'}/${latestV.bloodPressureDiastolic ?? '--'}`
-                      : '',
-                    latestV.heartRate !== null && latestV.heartRate !== undefined
-                      ? `HR ${latestV.heartRate}`
-                      : '',
-                    latestV.spo2 !== null && latestV.spo2 !== undefined
-                      ? `SpO2 ${latestV.spo2}%`
-                      : '',
-                    latestV.gcs !== null && latestV.gcs !== undefined
-                      ? `GCS ${latestV.gcs}`
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
+                  latestV.bloodPressureSystolic || latestV.bloodPressureDiastolic
+                    ? `BP ${latestV.bloodPressureSystolic ?? '--'}/${latestV.bloodPressureDiastolic ?? '--'}`
+                    : '',
+                  latestV.heartRate !== null && latestV.heartRate !== undefined
+                    ? `HR ${latestV.heartRate}`
+                    : '',
+                  latestV.spo2 !== null && latestV.spo2 !== undefined
+                    ? `SpO2 ${latestV.spo2}%`
+                    : '',
+                  latestV.gcs !== null && latestV.gcs !== undefined
+                    ? `GCS ${latestV.gcs}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
                 : '';
 
               const encMatch = incomingEncounters.find((e) => e.encounterId === h.encounterId);
@@ -1447,8 +1442,8 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
                 encMatch?.receivedThrough === 'radio'
                   ? 'VHF Radio'
                   : encMatch?.receivedThrough === 'qr'
-                  ? 'Encrypted QR'
-                  : 'Network';
+                    ? 'Encrypted QR'
+                    : 'Network';
 
               cardMap.set(h.encounterId, {
                 key: h.encounterId,
@@ -1475,13 +1470,13 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
               const v = enc.essentialVitals;
               const vitalsLine = v
                 ? [
-                    v.bp ? `BP ${v.bp}` : '',
-                    v.hr !== undefined ? `HR ${v.hr}` : '',
-                    v.o2 !== undefined ? `SpO2 ${v.o2}%` : '',
-                    v.gcs !== undefined ? `GCS ${v.gcs}` : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
+                  v.bp ? `BP ${v.bp}` : '',
+                  v.hr !== undefined ? `HR ${v.hr}` : '',
+                  v.o2 !== undefined ? `SpO2 ${v.o2}%` : '',
+                  v.gcs !== undefined ? `GCS ${v.gcs}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
                 : '';
               cardMap.set(enc.encounterId, {
                 key: enc.encounterId,
@@ -1493,8 +1488,8 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
                   enc.receivedThrough === 'radio'
                     ? 'VHF Radio'
                     : enc.receivedThrough === 'qr'
-                    ? 'Encrypted QR'
-                    : 'Network',
+                      ? 'Encrypted QR'
+                      : 'Network',
                 isReconciled: Boolean(enc.reconciled),
                 vitalsLine,
                 treatments: sortRecordsByHLC(enc.fullRecordHandover?.verifiedRecords || [], 'asc'),
@@ -1732,14 +1727,14 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
                 const q = hospitalSearch.trim().toLowerCase();
                 const filtered = q
                   ? hospitalRecords.filter((rec) =>
-                      [
-                        rec.patientId,
-                        rec.encounterId,
-                        rec.patientName,
-                        rec.chiefComplaint,
-                        rec.handoverId,
-                      ].some((v) => v && v.toLowerCase().includes(q))
-                    )
+                    [
+                      rec.patientId,
+                      rec.encounterId,
+                      rec.patientName,
+                      rec.chiefComplaint,
+                      rec.handoverId,
+                    ].some((v) => v && v.toLowerCase().includes(q))
+                  )
                   : hospitalRecords;
 
                 if (filtered.length === 0) {

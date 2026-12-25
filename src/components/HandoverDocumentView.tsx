@@ -55,33 +55,35 @@ function DocumentSectionTable({
           {title}
         </h4>
       </div>
-      <table className="w-full table-fixed border-collapse text-xs sm:text-[13px]">
-        <tbody>
-          {rows.map(([left, right], idx) => (
-            <tr key={`${title}-${idx}`} className="border-b border-slate-200 last:border-b-0">
-              <th className="w-[18%] bg-slate-50/70 px-3 py-2 text-left font-semibold text-slate-600 border-r border-slate-200 align-top">
-                {left.label}
-              </th>
-              <td
-                colSpan={right ? 1 : 3}
-                className={`${right ? 'w-[32%]' : 'w-[82%]'} px-3 py-2 text-slate-900 font-medium ${right ? 'border-r border-slate-200' : ''} align-top break-words`}
-              >
-                {left.value}
-              </td>
-              {right && (
-                <>
-                  <th className="w-[18%] bg-slate-50/70 px-3 py-2 text-left font-semibold text-slate-600 border-r border-slate-200 align-top">
-                    {right.label}
-                  </th>
-                  <td className="w-[32%] px-3 py-2 text-slate-900 font-medium align-top break-words">
-                    {right.value}
-                  </td>
-                </>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-xs sm:text-[13px]">
+          <tbody>
+            {rows.map(([left, right], idx) => (
+              <tr key={`${title}-${idx}`} className="border-b border-slate-200 last:border-b-0">
+                <th className="w-[20%] min-w-[125px] bg-slate-50/70 px-3 py-2 text-left font-semibold text-slate-600 border-r border-slate-200 align-top whitespace-normal break-words">
+                  {left.label}
+                </th>
+                <td
+                  colSpan={right ? 1 : 3}
+                  className={`${right ? 'w-[30%]' : 'w-[80%]'} px-3 py-2 text-slate-900 font-medium ${right ? 'border-r border-slate-200' : ''} align-top whitespace-normal break-words`}
+                >
+                  {left.value}
+                </td>
+                {right && (
+                  <>
+                    <th className="w-[20%] min-w-[125px] bg-slate-50/70 px-3 py-2 text-left font-semibold text-slate-600 border-r border-slate-200 align-top whitespace-normal break-words">
+                      {right.label}
+                    </th>
+                    <td className="w-[30%] px-3 py-2 text-slate-900 font-medium align-top whitespace-normal break-words">
+                      {right.value}
+                    </td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
@@ -128,9 +130,9 @@ export const HandoverDocumentView: React.FC<HandoverDocumentViewProps> = ({
     p.clinicalAssessment.injuryObservations,
     p.clinicalAssessment.symptoms,
     p.clinicalAssessment.paramedicAssessmentNotes ||
-      (handover.paramedicNarrative !== p.clinicalAssessment.paramedicAssessmentNotes
-        ? handover.paramedicNarrative
-        : ''),
+    (handover.paramedicNarrative !== p.clinicalAssessment.paramedicAssessmentNotes
+      ? handover.paramedicNarrative
+      : ''),
   ]
     .map((s) => (s || '').trim())
     .filter(Boolean)
