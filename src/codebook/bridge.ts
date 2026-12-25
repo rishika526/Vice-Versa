@@ -65,21 +65,53 @@ export interface ConfirmEntryInput {
 
 const OUTBOX_KEY = "f2r_last_wire_packet";
 const RECORDS_KEY = "f2r_ed_records";
+const memoryStorage = new Map<string, string>();
+
+function storageGet(key: string): string | null {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return memoryStorage.get(key) ?? null;
+}
+
+function storageSet(key: string, value: string): void {
+  memoryStorage.set(key, value);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const b64Encode = (bytes: Uint8Array) =>
   btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
 const b64Decode = (b64: string) =>
   Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
+const DEV_FALLBACK_PASSPHRASE = "F2R-DEV-FLEET-AES256-KEY-V1";
+
 async function getAesKey(): Promise<CryptoKey> {
   const hex = import.meta.env.VITE_DEV_AES_KEY as string | undefined;
-  if (!hex || hex.length !== 64) {
-    throw new Error("VITE_DEV_AES_KEY (64 hex chars) missing in .env.local");
+  if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) {
+    const keyBytes = new Uint8Array(
+      hex.match(/.{2}/g)!.map((byte) => parseInt(byte, 16)),
+    );
+    return globalThis.crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, [
+      "encrypt",
+      "decrypt",
+    ]);
   }
-  const keyBytes = new Uint8Array(
-    hex.match(/.{2}/g)!.map((byte) => parseInt(byte, 16)),
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(DEV_FALLBACK_PASSPHRASE),
   );
-  return globalThis.crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, [
+  return globalThis.crypto.subtle.importKey("raw", digest, "AES-GCM", false, [
     "encrypt",
     "decrypt",
   ]);
@@ -115,7 +147,7 @@ const makePatientKey = (unitId: string, patientId: string) =>
   `${unitId.split(/\s/)[0]}-${patientId}`.trim();
 
 const loadRecords = (): Record<string, EdHandoverRecord> =>
-  JSON.parse(localStorage.getItem(RECORDS_KEY) || "{}");
+  JSON.parse(storageGet(RECORDS_KEY) || "{}");
 
 // 1) SENDER: Call inside CONFIRM & LOG ENTRY
 export async function sendTier1Packet(input: ConfirmEntryInput) {
@@ -163,7 +195,7 @@ export async function sendTier1Packet(input: ConfirmEntryInput) {
   ];
 
   const base64 = await seal(wire);
-  localStorage.setItem(OUTBOX_KEY, base64);
+  storageSet(OUTBOX_KEY, base64);
   return {
     base64,
     bytes: base64.length,
@@ -184,7 +216,7 @@ export async function sendAllergyDelta(
     .slice(0, 40);
   const wire: AllergyDeltaWire = [1, 1, patientKey, seq, cleanNote];
   const base64 = await seal(wire);
-  localStorage.setItem(OUTBOX_KEY, base64);
+  storageSet(OUTBOX_KEY, base64);
   return { base64, bytes: base64.length };
 }
 
@@ -192,7 +224,7 @@ export async function sendAllergyDelta(
 export async function receiveAndSyncPacket(
   overrideB64?: string,
 ): Promise<EdHandoverRecord> {
-  const b64 = overrideB64 ?? localStorage.getItem(OUTBOX_KEY);
+  const b64 = overrideB64 ?? storageGet(OUTBOX_KEY);
   if (!b64) throw new Error("No packet available to decrypt.");
 
   const packet = await openPacket(b64);
@@ -245,7 +277,7 @@ export async function receiveAndSyncPacket(
     };
 
     records[patientKey] = record;
-    localStorage.setItem(RECORDS_KEY, JSON.stringify(records));
+    storageSet(RECORDS_KEY, JSON.stringify(records));
     return record;
   }
 
@@ -272,7 +304,7 @@ export async function receiveAndSyncPacket(
       appliedSeqs: [seq],
     };
     records[patientKey] = provisional;
-    localStorage.setItem(RECORDS_KEY, JSON.stringify(records));
+    storageSet(RECORDS_KEY, JSON.stringify(records));
     return provisional;
   }
 
@@ -284,14 +316,14 @@ export async function receiveAndSyncPacket(
   existing.receivedAt = receivedAt;
   existing.appliedSeqs.push(seq);
   records[patientKey] = existing;
-  localStorage.setItem(RECORDS_KEY, JSON.stringify(records));
+  storageSet(RECORDS_KEY, JSON.stringify(records));
   return existing;
 }
 
 /** Read-only helper for UI ciphertext inspection without altering encryption logic. */
 export function peekOutboxPacket(): string | null {
   try {
-    return localStorage.getItem(OUTBOX_KEY);
+    return storageGet(OUTBOX_KEY);
   } catch {
     return null;
   }

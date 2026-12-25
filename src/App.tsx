@@ -149,17 +149,37 @@ export function App() {
   // Load persisted patients and active patient's HLC-ordered entries from Dexie IndexedDB
   const loadRecords = useCallback(async (overridePatientId?: string) => {
     const seq = ++loadSeqRef.current;
+    const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = window.setTimeout(
+          () => reject(new Error(`${label} timed out after ${ms}ms`)),
+          ms
+        );
+        promise.then(
+          (val) => {
+            window.clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            window.clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
+
     try {
-      const [shift, defaultOrSaved] = await Promise.all([
-        ensureActiveShift(),
-        ensureDefaultPatient(),
-      ]);
+      const shift = await withTimeout(ensureActiveShift(), 5000, "ensureActiveShift");
+      const defaultOrSaved = await withTimeout(ensureDefaultPatient(), 5000, "ensureDefaultPatient");
       const targetId = overridePatientId || defaultOrSaved.id;
-      const [allPatients, counts, patientEntries] = await Promise.all([
-        getAllPatients(),
-        getPatientEntryCounts(),
-        getEntriesByPatient(targetId),
-      ]);
+      const [allPatients, counts, patientEntries] = await withTimeout(
+        Promise.all([
+          getAllPatients(),
+          getPatientEntryCounts(),
+          getEntriesByPatient(targetId),
+        ]),
+        5000,
+        "loadPatientData"
+      );
 
       // Ignore stale async responses if a newer patient switch happened in flight
       if (seq !== loadSeqRef.current) return;
@@ -171,6 +191,29 @@ export function App() {
       setRecords(patientEntries);
     } catch (err) {
       console.error("Failed to load records from IndexedDB:", err);
+      if (seq === loadSeqRef.current) {
+        const fallbackShift: ParamedicShift = {
+          shiftId: `SHIFT-FALLBACK-${Date.now()}`,
+          paramedicId: "PM-001",
+          unitId: "ALS-108",
+          startedAt: new Date().toISOString(),
+          status: "active",
+        };
+        const fallbackPatient: PatientEncounter = {
+          id: "PAT-1",
+          encounterId: "ENC-1",
+          shiftId: fallbackShift.shiftId,
+          label: "Patient 1",
+          unitInfo: "ALS-108",
+          destination: "Trauma Bay 1",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          status: "active",
+        };
+        setActiveShift((prev) => prev ?? fallbackShift);
+        setPatients((prev) => (prev.length > 0 ? prev : [fallbackPatient]));
+        setActivePatientId((prev) => prev || fallbackPatient.id);
+      }
     } finally {
       if (seq === loadSeqRef.current) {
         setIsLoading(false);
