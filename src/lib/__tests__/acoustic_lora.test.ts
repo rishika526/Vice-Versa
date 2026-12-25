@@ -9,14 +9,20 @@ import {
 } from '../acousticModem';
 import {
   AcousticPacketReceiver,
+  CODEBOOK_VHF_MAX_BYTES,
   MAX_CHUNKS,
   MAX_PACKET_BYTES,
   corruptWireFrameCrc,
+  deterministicMsgId,
+  encodeCodebookVhfPackets,
   encodeParamedicNotePackets,
   encodeTelemetryPacket,
   generateSimLoraTelemetry,
+  looksLikeCodebookCiphertext,
   utf8ByteLength,
 } from '../loraPacket';
+import { encodeToEncryptedPacket } from '../../codebook/encoder';
+import { hydrateFromEncryptedPacket } from '../../codebook/hydrator';
 import { normalizeMedicalTranscript } from '../medicalTranscript';
 
 async function decodePcm48kInWasm(pcm48k: Float32Array): Promise<string[]> {
@@ -148,5 +154,72 @@ describe('F2R Acoustic LoRa + ggwave 48 kHz WASM suite', () => {
     expect(gapRes.status).toBe('VALID');
     expect(gapRes.lostDelta).toBe(1);
     expect(rx.lostCount).toBe(1);
+  });
+
+  it('round-trips encrypted Codebook (Dolo 650 & CPR) via L1|C| VHF chunks with retry resilience', async () => {
+    for (const sample of [
+      {
+        label: 'Dolo 650',
+        patientId: 'P01',
+        alertId: 90,
+        medications: [{ spokenDrugName: 'Dolo 650', spokenRoute: 'Oral' }],
+        expectedNamePart: 'acetaminophen',
+      },
+      {
+        label: 'CPR',
+        patientId: 'P02',
+        alertId: 90,
+        medications: [{ spokenDrugName: 'CPR', spokenRoute: 'IV' }],
+        expectedNamePart: 'CPR',
+      },
+    ]) {
+      const encoded = await encodeToEncryptedPacket({
+        patientId: sample.patientId,
+        alertId: sample.alertId,
+        medications: sample.medications,
+      });
+
+      expect(looksLikeCodebookCiphertext(encoded.encryptedBase64)).toBe(true);
+
+      const firstTx = encodeCodebookVhfPackets(encoded.encryptedBase64, 1);
+      const retryTx = encodeCodebookVhfPackets(encoded.encryptedBase64, 42);
+
+      // Deterministic msgId MUST match across retries even with different seq numbers
+      expect(firstTx.msgId).toBe(deterministicMsgId(encoded.encryptedBase64));
+      expect(retryTx.msgId).toBe(firstTx.msgId);
+      expect(firstTx.packets.length).toBeGreaterThanOrEqual(2);
+      for (const p of firstTx.packets) {
+        expect(utf8ByteLength(p)).toBeLessThanOrEqual(CODEBOOK_VHF_MAX_BYTES);
+      }
+
+      const rx = new AcousticPacketReceiver();
+      // Simulate ONLY chunk 2 arriving on first attempt
+      const resMid = rx.ingestWire(firstTx.packets[1]);
+      expect(resMid.status).toBe('VALID');
+      expect(resMid.completedNote).toBeUndefined();
+      expect(rx.getPendingChunks().length).toBe(1);
+      expect(rx.getPendingChunks()[0].receivedParts).toEqual([2]);
+
+      // Retry fills in the missing chunks (chunk 1 and any remaining chunks)
+      let reassembledCiphertext: string | undefined;
+      for (let i = 0; i < retryTx.packets.length; i++) {
+        if (i === 1) continue; // already received chunk 2!
+        const res = rx.ingestWire(retryTx.packets[i]);
+        expect(res.status).toBe('VALID');
+        if (res.completedNote) {
+          reassembledCiphertext = res.completedNote.text;
+        }
+      }
+
+      expect(reassembledCiphertext).toBe(encoded.encryptedBase64);
+      expect(rx.getPendingChunks().length).toBe(0);
+
+      // Decrypt & hydrate back to clinical record
+      const hydrated = await hydrateFromEncryptedPacket(reassembledCiphertext!);
+      expect(hydrated.patientId).toBe(sample.patientId);
+      expect(hydrated.medications[0].genericName.toLowerCase()).toContain(
+        sample.expectedNamePart.toLowerCase()
+      );
+    }
   });
 });

@@ -7,8 +7,6 @@ import {
   Sparkles,
   ArrowRight,
   AlertCircle,
-  Radio,
-  ExternalLink,
   Ambulance,
   ClipboardList,
   UserRoundCheck,
@@ -422,7 +420,7 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
   onPendingPatientDraftChange,
   onRecordSealed,
   onBatchSealed,
-  onNavigateToHospital,
+  onNavigateToHospital: _onNavigateToHospital,
   onNavigateToRunSheet,
   onNavigateToClinicalInfo,
   recordCount = 0,
@@ -2903,11 +2901,12 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
     handleConfirmEntryRef.current = handleConfirmEntry;
   });
 
-  const handleStartNextRecord = () => {
+  const _handleStartNextRecord = () => {
     setSealedSuccess(null);
     setSealedPatientSummary(null);
     clearUnconfirmedDraft();
   };
+  void _handleStartNextRecord;
 
   return (
     <div className={embeddedUnifiedMode ? 'space-y-4' : 'space-y-4 pb-28 md:pb-8'}>
@@ -3441,46 +3440,28 @@ export const CaptureTab: React.FC<CaptureTabProps> = ({
                 </div>
               )}
 
-              <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
-                <button
-                  id="btn-sealed-generate-qr"
-                  type="button"
-                  onClick={handleGenerateCaptureQR}
-                  disabled={isGeneratingQR}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-teal-700 to-emerald-600 hover:from-teal-600 hover:to-emerald-500 text-white font-bold uppercase tracking-wide rounded-xl text-xs sm:text-sm transition-all shadow-sm active:scale-95 min-h-[44px]"
-                >
-                  <QrCode className="w-4 h-4" />
-                  <span>{isGeneratingQR ? 'Generating QR...' : 'GENERATE PATIENT QR'}</span>
-                </button>
-
-                <button
-                  id="btn-log-another"
-                  onClick={handleStartNextRecord}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white font-semibold rounded-xl text-xs sm:text-sm transition-all shadow-sm shadow-teal-700/20 active:scale-95 min-h-[44px]"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>Log Next Entry</span>
-                </button>
-
-                {onNavigateToHospital && (
-                  <button
-                    onClick={onNavigateToHospital}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-teal-300 font-semibold rounded-xl text-xs sm:text-sm transition-all shadow-sm active:scale-95 border border-slate-800 min-h-[44px]"
-                  >
-                    <Radio className="w-4 h-4 text-teal-400" />
-                    <span>Open ED Receiving View</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </button>
-                )}
-
+              <div className="flex flex-wrap items-center gap-2">
                 {onNavigateToRunSheet && (
                   <button
+                    type="button"
                     onClick={onNavigateToRunSheet}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 font-semibold rounded-xl text-xs sm:text-sm transition-all border border-slate-200 shadow-sm min-h-[44px]"
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 font-semibold rounded-xl text-xs transition-all border border-slate-200 shadow-sm min-h-[38px]"
                   >
                     <span>View Run-Sheet</span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    document
+                      .getElementById('section-three-channel-transfer')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-teal-50 hover:bg-teal-100 text-teal-800 font-semibold rounded-xl text-xs transition-all border border-teal-200 min-h-[38px]"
+                >
+                  <span>Go to Handover ↓</span>
+                </button>
               </div>
             </div>
           </div>

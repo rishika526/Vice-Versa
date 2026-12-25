@@ -1,7 +1,83 @@
 import { deflateRaw, inflateRaw } from 'pako';
 
 export const MAX_PACKET_BYTES = 99;
+export const CODEBOOK_VHF_MAX_BYTES = 82;
 export const MAX_CHUNKS = 20;
+
+/**
+ * Deterministic 2-char base36 packet ID derived from a short CRC-16 hash of the payload.
+ * Retransmitting the same ciphertext reuses the exact same msgId so receivers can fill
+ * ONLY missing chunks without discarding already-received frames.
+ */
+export function deterministicMsgId(payload: string): string {
+  const crcHex = crc16CcittFalse(payload);
+  const num = parseInt(crcHex, 16) % 1296; // 36^2 = 1296
+  return num.toString(36).toUpperCase().padStart(2, '0');
+}
+
+/**
+ * Heuristic check to recognize a reassembled AES-256-GCM Base64 Codebook packet.
+ */
+export function looksLikeCodebookCiphertext(text: string): boolean {
+  const cleaned = text.trim();
+  if (cleaned.length < 44 || /\s/.test(cleaned)) return false;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return false;
+  if (cleaned.length % 4 !== 0) return false;
+  try {
+    const bin = atob(cleaned);
+    // AES-GCM minimum: 12B IV + 16B tag = 28B (+ payload)
+    return bin.length >= 28;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Splits an encrypted Base64 Codebook packet directly into ggwave-friendly
+ * `L1|C|<seq>|<msgId>|<part>/<total>|<slice>|<crc16>` frames (~65–82 chars each).
+ * Uses a deterministic msgId derived from the ciphertext hash for retry resilience.
+ */
+export function encodeCodebookVhfPackets(
+  base64Ciphertext: string,
+  startSeq = 1,
+  maxFrameBytes = CODEBOOK_VHF_MAX_BYTES
+): { packets: string[]; nextSeq: number; msgId: string; mode: 'chunked' } {
+  const clean = base64Ciphertext.replace(/\s+/g, '').trim();
+  if (!clean) {
+    throw new Error('Encrypted Codebook payload is empty.');
+  }
+
+  const msgId = deterministicMsgId(clean);
+  const chars = Array.from(clean);
+  const slices: string[] = [];
+
+  let idx = 0;
+  while (idx < chars.length && slices.length < MAX_CHUNKS) {
+    // Fixed worst-case header length (3-digit seq, 2-digit total) guarantees IDENTICAL
+    // slice boundaries across retries regardless of seq number!
+    const overheadSample = signFrame(`L1|C|999|${msgId}|${MAX_CHUNKS}/${MAX_CHUNKS}|`);
+    const maxSliceBytes = Math.max(24, maxFrameBytes - utf8ByteLength(overheadSample));
+    const slice = chars.slice(idx, idx + maxSliceBytes).join('');
+    slices.push(slice);
+    idx += slice.length;
+  }
+
+  if (idx < chars.length) {
+    throw new Error(`Codebook payload too large for ${MAX_CHUNKS} VHF frames.`);
+  }
+
+  const total = slices.length;
+  const packets = slices.map((slice, i) => {
+    const seq = startSeq + i;
+    const wire = signFrame(`L1|C|${seq}|${msgId}|${i + 1}/${total}|${slice}`);
+    if (utf8ByteLength(wire) > MAX_PACKET_BYTES) {
+      throw new Error(`Codebook chunk ${i + 1} exceeded ${MAX_PACKET_BYTES} bytes`);
+    }
+    return wire;
+  });
+
+  return { packets, nextSeq: startSeq + total, msgId, mode: 'chunked' };
+}
 
 /**
  * Shared EMS / prehospital clinical dictionary for pako deflateRaw compression.
@@ -203,7 +279,7 @@ export function encodeParamedicNotePackets(
     return { packets: [compWire], nextSeq: startSeq + 1, mode: 'compressed' };
   }
 
-  const msgId = (startSeq % 1296).toString(36).toUpperCase().padStart(2, '0');
+  const msgId = deterministicMsgId(clean);
   const chars = Array.from(clean);
   const slices: string[] = [];
 
@@ -211,8 +287,7 @@ export function encodeParamedicNotePackets(
   let idx = 0;
   while (idx < chars.length && slices.length < MAX_CHUNKS) {
     let end = idx;
-    const seqGuess = startSeq + slices.length;
-    const overheadSample = signFrame(`L1|C|${seqGuess}|${msgId}|${MAX_CHUNKS}/${MAX_CHUNKS}|`);
+    const overheadSample = signFrame(`L1|C|999|${msgId}|${MAX_CHUNKS}/${MAX_CHUNKS}|`);
     const maxSliceBytes = MAX_PACKET_BYTES - utf8ByteLength(overheadSample);
 
     let slice = '';
@@ -347,12 +422,30 @@ export function decodeWireFrame(rawWire: string): DecodedPacket {
   throw new Error(`Unknown packet type: ${type}`);
 }
 
+export interface PendingChunkGroup {
+  msgId: string;
+  total: number;
+  receivedParts: number[];
+  updatedAt: number;
+}
+
+export interface ChunkProgressEvent {
+  msgId: string;
+  part: number;
+  total: number;
+  receivedParts: number[];
+  complete: boolean;
+}
+
 /**
  * Stateful RX accumulator for CRC verification, sequence gap detection, and multi-chunk reassembly.
  */
 export class AcousticPacketReceiver {
   private lastSeq: number | null = null;
-  private chunkBuffers = new Map<string, { total: number; parts: Map<number, string> }>();
+  private chunkBuffers = new Map<
+    string,
+    { total: number; parts: Map<number, string>; updatedAt: number }
+  >();
   public validCount = 0;
   public corruptedCount = 0;
   public lostCount = 0;
@@ -367,10 +460,20 @@ export class AcousticPacketReceiver {
     this.packetLog = [];
   }
 
+  public getPendingChunks(): PendingChunkGroup[] {
+    return Array.from(this.chunkBuffers.entries()).map(([msgId, entry]) => ({
+      msgId,
+      total: entry.total,
+      receivedParts: Array.from(entry.parts.keys()).sort((a, b) => a - b),
+      updatedAt: entry.updatedAt,
+    }));
+  }
+
   public ingestWire(rawWire: string): {
     status: 'VALID' | 'CORRUPTED';
     telemetry?: SimLoraTelemetry;
-    completedNote?: { seq: number; text: string; compressed: boolean };
+    completedNote?: { seq: number; text: string; compressed: boolean; msgId?: string; totalParts?: number };
+    chunkProgress?: ChunkProgressEvent;
     lostDelta: number;
     error?: string;
   } {
@@ -428,13 +531,17 @@ export class AcousticPacketReceiver {
         };
       }
 
-      // Multi-chunk reassembly
+      // Multi-chunk reassembly (deterministic msgId lets retries fill only missed chunks)
       let entry = this.chunkBuffers.get(decoded.msgId);
       if (!entry || entry.total !== decoded.total) {
-        entry = { total: decoded.total, parts: new Map() };
+        entry = { total: decoded.total, parts: new Map(), updatedAt: now };
         this.chunkBuffers.set(decoded.msgId, entry);
       }
       entry.parts.set(decoded.part, decoded.slice);
+      entry.updatedAt = now;
+
+      const receivedParts = Array.from(entry.parts.keys()).sort((a, b) => a - b);
+      const isComplete = entry.parts.size === entry.total;
 
       this.packetLog.unshift({
         id: `rx-${now}-${decoded.seq}`,
@@ -445,7 +552,15 @@ export class AcousticPacketReceiver {
         rawWire,
       });
 
-      if (entry.parts.size === entry.total) {
+      const chunkProgress: ChunkProgressEvent = {
+        msgId: decoded.msgId,
+        part: decoded.part,
+        total: decoded.total,
+        receivedParts,
+        complete: isComplete,
+      };
+
+      if (isComplete) {
         const assembled: string[] = [];
         for (let p = 1; p <= entry.total; p++) {
           assembled.push(entry.parts.get(p) ?? '');
@@ -457,12 +572,15 @@ export class AcousticPacketReceiver {
             seq: decoded.seq,
             text: assembled.join(''),
             compressed: false,
+            msgId: decoded.msgId,
+            totalParts: decoded.total,
           },
+          chunkProgress,
           lostDelta,
         };
       }
 
-      return { status: 'VALID', lostDelta };
+      return { status: 'VALID', chunkProgress, lostDelta };
     } catch (err) {
       this.corruptedCount++;
       const message = err instanceof Error ? err.message : 'Corrupted packet';

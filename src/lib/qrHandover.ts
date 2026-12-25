@@ -456,6 +456,25 @@ export async function provisionQRHandoverPassphrase(
   };
 }
 
+/**
+ * Returns the configured 256-bit shared agency key from `VITE_DEV_AES_KEY` (64 hex chars)
+ * when available in the Vite build environment so paired demo browsers encrypt/decrypt QRs
+ * seamlessly without manual key entry. Never embedded inside any QR payload.
+ */
+export function getConfiguredSharedQRKeyBytes(): Uint8Array | null {
+  try {
+    const hex = (import.meta.env?.VITE_DEV_AES_KEY as string | undefined)?.trim();
+    if (!hex || !/^[0-9a-fA-F]{64}$/.test(hex)) return null;
+    const out = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) {
+      out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export function getActiveProvisionedKeyBytes(): Uint8Array {
   if (hasProvisionedQRKey() && provisionedAesKeyBytes) {
     return provisionedAesKeyBytes;
@@ -466,7 +485,14 @@ export function getActiveProvisionedKeyBytes(): Uint8Array {
       'AES-256-GCM decryption key is not provisioned on this device. Provision the shared EMS/ED key out-of-band before scanning or generating QRs.'
     );
   }
-  // Initialize a paired local device key in localStorage/memory (never embedded inside any QR)
+  // Prefer the configured shared agency key when present so Paramedic and ED browsers
+  // can encrypt/decrypt QRs immediately without asking for manual AES key entry.
+  const shared = getConfiguredSharedQRKeyBytes();
+  if (shared) {
+    provisionQRHandoverKey(shared, { source: 'admin-provisioned' });
+    return shared;
+  }
+  // Fallback: initialize a local device key in localStorage/memory (never embedded inside any QR)
   const raw = new Uint8Array(32);
   globalThis.crypto.getRandomValues(raw);
   provisionQRHandoverKey(raw, { source: 'local-ephemeral' });

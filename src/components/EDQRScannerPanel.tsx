@@ -19,6 +19,7 @@ import type {
   UnifiedClinicalHandoverRecord,
 } from '../lib/types';
 import {
+  getConfiguredSharedQRKeyBytes,
   getProvisionedQRKeySnapshot,
   provisionQRHandoverKey,
   provisionQRHandoverPassphrase,
@@ -133,10 +134,26 @@ export const EDQRScannerPanel: React.FC<EDQRScannerPanelProps> = ({
     setKeyProvisionFeedback(null);
     setLastAttemptedPayload(rawPayload);
     try {
-      const resolved = await resolveEDScannedQR({
-        scanInput: rawPayload,
-        actor,
-      });
+      let resolved: EDScannedQRResult;
+      try {
+        resolved = await resolveEDScannedQR({
+          scanInput: rawPayload,
+          actor,
+        });
+      } catch (firstErr) {
+        // Seamless demo fallback: if this browser had a stale local random key cached,
+        // auto-switch once to the configured shared AES-256-GCM agency key and retry.
+        const sharedKey = getConfiguredSharedQRKeyBytes();
+        if (!sharedKey) throw firstErr;
+        provisionQRHandoverKey(sharedKey, { source: 'admin-provisioned' });
+        resolved = await resolveEDScannedQR({
+          scanInput: rawPayload,
+          actor,
+        });
+        getProvisionedQRKeySnapshot()
+          .then((snap) => setKeyFingerprint(snap.fingerprint))
+          .catch(() => undefined);
+      }
       await recordEDQRScanIntoIncomingHub(resolved.handover, resolved.tokenId);
       onScannedIntoHub?.();
       setScannedResult(resolved);
@@ -151,9 +168,6 @@ export const EDQRScannerPanel: React.FC<EDQRScannerPanelProps> = ({
           : 'Invalid or unreadable QR code: unable to decode patient handover.';
       setScannedResult(null);
       setScanError(msg);
-      if (msg.includes('AES-256-GCM') || msg.includes('not provisioned')) {
-        setShowKeyProvisionBox(true);
-      }
     }
   };
 

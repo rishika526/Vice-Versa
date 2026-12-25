@@ -2,7 +2,8 @@ import ggwaveFactory, { type GGWaveInstance } from 'ggwave';
 
 export const GGWAVE_SAMPLE_RATE = 48000;
 export const GGWAVE_SAMPLES_PER_FRAME = 1024;
-export const DEFAULT_TX_COOLDOWN_MS = 1500;
+export const DEFAULT_TX_COOLDOWN_MS = 2200;
+export const TARGET_TX_PEAK_GAIN = 0.85;
 export const CARRIER_WATCHDOG_MS = 13000;
 
 export type AcousticProtocolKey =
@@ -290,6 +291,15 @@ export async function transmitText(
     for (let i = 0; i < playbackSamples.length; i++) {
       const a = Math.abs(playbackSamples[i]);
       if (a > peak) peak = a;
+    }
+
+    // Normalize playback waveform cleanly to ~0.85 peak (avoids clipping & quiet dropouts)
+    const gainScale = peak > 0.001 ? Math.min(2.5, TARGET_TX_PEAK_GAIN / peak) : 1.0;
+    if (Math.abs(gainScale - 1.0) > 0.01) {
+      for (let i = 0; i < playbackSamples.length; i++) {
+        playbackSamples[i] = Math.max(-0.98, Math.min(0.98, playbackSamples[i] * gainScale));
+      }
+      peak = Math.min(0.98, peak * gainScale);
     }
 
     options.onWaveform?.(playbackSamples, peak);
