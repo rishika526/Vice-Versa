@@ -1,106 +1,161 @@
-# Field-to-Record (F2R) — Offline-First Clinical Documentation & Verifiable Emergency Handover System
+<div align="center">
 
-[![React 19](https://img.shields.io/badge/React-19.3-61DAFB?logo=react&logoColor=000)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6?logo=typescript&logoColor=fff)](https://www.typescriptlang.org/)
-[![Vite](https://img.shields.io/badge/Vite-8.3-646CFF?logo=vite&logoColor=fff)](https://vite.dev/)
-[![Offline-First PWA](https://img.shields.io/badge/PWA-Offline--First-5A0FC8?logo=pwa&logoColor=fff)](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps)
-[![ONNX Runtime / WASM](https://img.shields.io/badge/AI-ONNX%20Runtime%20%2F%20WASM-005CED)](https://onnxruntime.ai/)
-[![HL7 FHIR R4 / ABDM](https://img.shields.io/badge/Standard-HL7%20FHIR%20R4%20%2F%20ABDM-E31837)](https://hl7.org/fhir/R4/)
-[![AES-256-GCM](https://img.shields.io/badge/Security-AES--256--GCM-0F766E)](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto)
-[![Firebase Auth](https://img.shields.io/badge/Auth-Firebase%20Auth-FFCA28?logo=firebase&logoColor=000)](https://firebase.google.com/docs/auth)
+# 🚑 F2R — Field-to-Record
 
-**Live Demo:** https://vice-versa.pages.dev/  
-**Event:** Virtusa Jatayu Season-6  
-**Team Vice Versa:** Penumetcha Rishika · Sivapuram Laxmi Sahya · Venkata Yashaswini CH · Jayadeep Varma · Sriram Raj P
+**100% Offline, Hands-Free Voice-to-Chart & Encrypted Multi-Channel Handover for Emergency Ambulances**
 
-> Inside moving ambulances, paramedics battle **85 dB sirens, gloved hands, and rural cellular dead zones**—conditions linked to a **34.7% pediatric EMS dosing deviation (≥20%)** and only **34% ED verbal handover recall**. **Field-to-Record (F2R)** turns noisy bedside speech into structured, safety-checked, ABDM-ready clinical records and transfers them to the Hospital ED over a 3-channel zero-failure handover ladder using **100% on-device AI, ₹0 cloud AI fees, and ₹0 new hospital hardware**.
+*Built by **Team Vice Versa** for **Virtusa Jatayu Season-6** — turning spoken ambulance care under 85 dB sirens into verified, ABDM/FHIR-ready hospital handovers with **₹0 cloud AI fees** and **₹0 new hospital hardware**.*
 
----
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-vice--versa.pages.dev-0F766E?style=for-the-badge&logo=cloudflarepages&logoColor=white)](https://vice-versa.pages.dev/)
+[![React 19](https://img.shields.io/badge/React-19.3-12325C?style=flat-square&logo=react&logoColor=61DAFB)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-12325C?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Vite 8 PWA](https://img.shields.io/badge/Vite%208-PWA-3B0D2B?style=flat-square&logo=vite&logoColor=white)](https://vite.dev/)
+[![MedASR WASM](https://img.shields.io/badge/MedASR-INT8%20WASM-0F766E?style=flat-square)](https://github.com/k2-fsa/sherpa-onnx)
+[![GLiNER INT8](https://img.shields.io/badge/GLiNER-INT8%20ONNX-3B0D2B?style=flat-square)](https://onnxruntime.ai/)
+[![AES-256-GCM](https://img.shields.io/badge/Security-AES--256--GCM-0F766E?style=flat-square&logo=lock&logoColor=white)](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto)
+[![HL7 FHIR R4 / ABDM](https://img.shields.io/badge/Standard-HL7%20FHIR%20R4%20%2F%20ABDM-12325C?style=flat-square)](https://hl7.org/fhir/R4/)
+[![100% Offline-First](https://img.shields.io/badge/100%25-Offline--First-0F766E?style=flat-square)](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps)
 
-## 2-Minute Evaluator Walkthrough (How to Test Live Right Now)
+<br/>
 
-You can test the full Paramedic → Hospital ED pipeline immediately on the deployed app (**https://vice-versa.pages.dev/**) or locally (`npm run dev`):
+**[Live Demo](https://vice-versa.pages.dev/) · [Why F2R](#the-clinical-problem--impact-at-a-glance) · [How It Works](#how-f2r-works) · [MedASR vs Whisper](#voice-pipeline-rd-why-we-chose-medasr-over-whisper) · [Tech Stack](#complete-technology-stack) · [Evaluator Quick Test](#evaluator-2-minute-live-test-guide) · [Roadmap](#validation-targets--phase-2-roadmap) · [Team](#team-vice-versa)**
 
-1. **Sign In (Zero-Setup Demo Available)**
-   - Authenticate via **Google** or **Email & Password** (Firebase Auth), **OR** click **Demo Login** (`Demo Paramedic` / `Demo ED Physician`) for instant offline-ready testing with zero account setup.
-
-2. **Paramedic View (3-Step Daylight Workflow)**
-   - **Step 1 — Patient Details (+ Optional Vitals):** Enter or dictate demographics, allergies, chief complaint, and optional vitals.
-   - **Step 2 — Clinical Documentation:** Say **`"Hey Meddy"`** (hands-free wake-word), tap the mic, or type a clinical note. On-device **MedASR + GLiNER + NRCeS Codebook** extract structured drugs, doses, routes, and vitals, trigger readback with field highlighting, and require mandatory **Closed-Loop Confirmation** before saving.
-   - **Step 3 — Unified 3-Channel Patient Handover Hub:** Prepare and dispatch the encrypted handover record.
-
-3. **Test All 3 Handover Channels → Hospital ED View (3-Zone Dark Monitor)**
-   - **Channel 1 — Encrypted Network Sync:** Inspect the ~196-byte `AES-256-GCM` ciphertext in the Paramedic View, then click **Decrypt & Load Record** in the Hospital ED View.
-   - **Channel 2 — Acoustic / VHF Radio Simulation:** Click **Start Listening** inside the ED's *Acoustic Radio Receiver (RX Only)* panel, then click **Transmit via VHF Radio** in the Paramedic View to transfer the payload live over speaker-to-mic sound waves (`ggwave-js`).
-   - **Channel 3 — Encrypted Offline QR:** Generate or download the privacy-locked Patient QR (scans as unreadable ciphertext on random phone cameras). In the ED View, decrypt it locally via **Scan with Camera** or **Upload QR Image**.
-
-4. **Reconcile & Export**
-   - Click **Accept & Reconcile** on the unified patient handover card in the ED monitor.
-   - Export **Handover Report (IMIST-AMBO PDF)**, **HL7 FHIR R4 / ABDM Bundle**, or **Copy Summary**.
+</div>
 
 ---
 
-## System Architecture
+## The Clinical Problem & Impact at a Glance
+
+Inside moving ambulances, paramedics treat critical patients with **gloved hands, 85 dB sirens, and rural cellular dead zones**—where typing isn't an option and cloud AI simply drops out.
+
+| 🚨 Pediatric Dosing Risk | 🗣️ Verbal Handover Loss | 📦 Codebook Compression | 💰 Cost to Deploy |
+| :---: | :---: | :---: | :---: |
+| **34.7%** | **66% Lost** | **~95% Shrink** | **₹0 / ₹0** |
+| Pediatric EMS drug doses deviate ≥20% from weight-based standards under cognitive overload | ED nurses recall only **34%** of verbal ambulance handover details | `1–2 MB` audio / `2–5 KB` FHIR R4 packed into **`~176–196 B`** AES-256-GCM sealed tuples | **₹0 cloud AI fees** & **₹0 new hospital hardware** — runs in any budget Android or ED browser |
+
+---
+
+## How F2R Works
 
 ```mermaid
 flowchart TD
-    A["Paramedic Input\n('Hey Meddy' / Mic / Text)"] --> B["DeepFilterNet3 AudioWorklet\n+ MedASR (INT8 ONNX, sherpa-onnx WASM)"]
-    B --> C["GLiNER INT8 Web Worker\n+ 10,429 NRCeS CDCI Codebook\n+ 91 NFI Safety Rules"]
-    C --> D["Closed-Loop Human Confirmation\n(Readback + Highlighting + Allergy Lock)"]
-    D --> E["IndexedDB (Dexie.js)\nf2r-paramedic-db + f2r_nrces_db\nHLC + captureGroupId"]
-    E --> F1["Channel 1: Encrypted Network Sync\n(~196 B AES-256-GCM Codebook Payload)"]
-    E --> F2["Channel 2: Acoustic / VHF Simulation\n(ggwave-js Live Audio Wave Transfer)"]
-    E --> F3["Channel 3: Encrypted Offline QR\n(DEFLATE + AES-256-GCM)"]
-    F1 --> G["Hospital ED Hydrator\n(Decrypt & Load / RX Listen / Scan or Upload QR)"]
+    A["1. 'Hey Meddy' Wake-Word / Voice\n(Gloved Hands-Free Capture)"] --> B["2. DeepFilterNet3 (Siren Denoising)\n→ Google MedASR (105M INT8 WASM, Offline)"]
+    B --> C["3. GLiNER INT8 (No-Hallucination NER)\n+ NRCeS CDCI Codebook (10,429 generics + 5.96 MB BrandMaster + Fuzzy Match)\n+ 91 NFI Safety Rules"]
+    C --> D["4. Closed-Loop Readback & Mandatory Confirm\n→ IndexedDB (Dexie.js) + HLC + eventId"]
+    D --> E["5. Codebook Numeric Tuples + AES-256-GCM (~176–196 B)"]
+    E --> F1["Codebook → VHF Audio Transfer\n(ggwave-js simulation, 0% cell)"]
+    E --> F2["Encrypted Network Sync\n(Weak 2G / 4G)"]
+    E --> F3["Standalone Encrypted Offline QR\n(100% Airplane Mode, privacy-locked)"]
+    F1 --> G["6. Hospital ED Dark Monitor\nDecrypt & Hydrate → Accept & Reconcile"]
     F2 --> G
     F3 --> G
-    G --> H["Accept & Reconcile\n+ IMIST-AMBO PDF / HL7 FHIR R4 Bundle"]
+    G --> H["1-Page IMIST-AMBO PDF  |  HL7 FHIR R4 / ABDM JSON  |  Plain-Text Summary"]
 ```
 
 ---
 
-## Core Engineering Highlights
+## Key Features
 
-| Pillar | What Is Built |
-| :--- | :--- |
-| **Hands-Free Voice & Noise Pipeline** | `"Hey Meddy"` keyword spotting (`@sherpaw/kws`), on-device **MedASR (INT8 ONNX WASM)** in a Web Worker (~158 MB hash-checked offline cache), **DeepFilterNet3** neural denoising (`AudioWorklet` with raw-mic fallback), local readback with field highlighting, spoken commands (`Confirm entry`, `Cancel entry`, `Repeat details`), single-pass patient + multi-intervention parsing, and atomic `captureGroupId` batching. |
-| **Core Clinical Codebook & Indian Standard Compliance** | **10,429** NRCeS `GenericMaster` Indian generic formulations + **5.96 MB** pre-compiled `BrandMaster` index (`public/data/brandIndex.json`) seeded once into IndexedDB (`f2r_nrces_db`) for zero bundle bloat. Uses a 3-Tier Drug Resolution Funnel (e.g., *Dolo 650* → Paracetamol 650 mg) plus **Escape ID `0`** (`MANUAL ENTRY` + `needsVerify`), mapping cleanly to ABDM `ndhm-drug-code` and `LOINC` vitals. |
-| **Clinical Safety & Zero-Assumption Guardrails** | Never auto-saves unconfirmed AI output; leaves unstated dose/route blank (`Not Recorded`); enforces **91 verified National Formulary of India (NFI) dose-safety rules** requiring explicit clinician acknowledgement (not bypassable by voice); triggers **Allergy Lock** (`allergyLockTriggered`) on detected conflicts. |
-| **Tamper-Evident Security & Offline Persistence** | Firebase Auth (`browserLocalPersistence`) with offline Demo fail-safe; positional tuple packing (~196 B) encrypted with **AES-256-GCM** (12-byte random IV + 16-byte GCM authentication tag); privacy-locked Encrypted QR; Dexie.js IndexedDB with **Hybrid Logical Clocks (HLC)** and deterministic `eventId` deduplication. |
+- **🎙️ Hands-Free Gloved Capture:** Trigger documentation with the **`"Hey Meddy"`** wake-word (`@sherpaw/kws`), suppress siren/cabin noise via **DeepFilterNet3** (`AudioWorklet`), transcribe offline with **Google MedASR (INT8 ONNX WASM)**, hear chunked voice readback with field highlighting, and finish with spoken **`"Confirm entry"`**, **`"Cancel entry"`**, or **`"Repeat details"`**.
+- **💊 Indian Clinical Intelligence (Zero Assumptions):** Extractive **GLiNER INT8** (no LLM hallucinations), **10,429** NRCeS CDCI generic formulations + **5.96 MB** pre-compiled Indian `BrandMaster` index (`public/data/brandIndex.json`) with fuzzy typo matching (*"Dolo 650"* → `Paracetamol 650 mg`), **Escape ID `0`** for unknown/manual entries, strict blank-on-missing-dose rule, and **91 verified NFI dose-safety rules** (clinician tap acknowledgement required—never bypassed by voice).
+- **🔒 Offline Persistence & Privacy-Locked Transfers:** Dual IndexedDB storage (`f2r-paramedic-db` + `f2r_nrces_db`), **Hybrid Logical Clocks (HLC)**, deterministic `eventId` (zero duplicates across channels), atomic `captureGroupId`, **Firebase Auth** (`browserLocalPersistence` + Offline Demo Fail-Safe), and **AES-256-GCM** encryption (`12 B` random IV + `16 B` GCM tag). Ordinary phone cameras scanning our QR see only unreadable ciphertext.
+- **🏥 Zero-Hardware Hospital ED Monitor:** High-contrast dark trauma-bay monitor featuring the full-width **VHF Radio & Codebook Receiver** (with live multi-frame chunk pills + `Local / Network Packet` tab), full-width **Encrypted Offline QR Receiver** (camera scan or image upload), unified **`Accept & Reconcile`** workflow, and offline **IMIST-AMBO 1-Page PDF** + **HL7 FHIR R4 / ABDM** exports.
 
 ---
 
-## The 3-Channel Zero-Failure Handover Ladder
+## Voice Pipeline R&D: Why We Chose MedASR Over Whisper
 
-| Channel | Connectivity Scenario | How It Works | Status |
-| :--- | :--- | :--- | :--- |
-| **1. Encrypted Network Sync (Clinical Codebook)** | En route, weak 2G or 4G | Packs record into ~196 B codebook tuples sealed with `AES-256-GCM`; ED clicks **Decrypt & Load Record** to hydrate into full clinical + FHIR R4 views. | `Implemented` |
-| **2. Acoustic / VHF Radio Simulation** | En route, 0% cellular dead zones | Live speaker-to-mic `ggwave-js` audio wave transfer from Paramedic TX to ED *Acoustic Radio Receiver (RX Only)*; physical ambulance Bell 202 AFSK / Direwolf bridge planned for Phase-2. | `Implemented (Acoustic Simulation) / Phase-2 (VHF Bridge)` |
-| **3. Encrypted Offline QR** | At ED arrival, 100% Airplane Mode / concrete basements | `pako` DEFLATE + `AES-256-GCM` QR code (unreadable ciphertext on random phone cameras); decoded locally in ED via camera scan or image upload. | `Implemented` |
+To make offline voice capture genuinely reliable for clinical terms, we benchmarked and iterated through three speech engines before locking in our production pipeline:
+
+### 1. Three Voice Paths Tested in F2R
+
+| Engine | Approach | Field Result | Decision |
+| :--- | :--- | :--- | :---: |
+| **Browser Web Speech API** | Initial baseline | Cloud-dependent; failed in Airplane Mode / dead zones & conflicted with `AudioWorklet` denoising | ❌ **Rejected** |
+| **Whisper ONNX** (`whisper-base`) | Transformers.js WASM (`q8` / `fp32`, ~290 MB) | General non-medical model; `q8` dropped most words (~1–2 of 7–8 captured cleanly) and misspelled drug names; `fp32` was heavier and still weak on clinical terms | 🔁 **Replaced** |
+| **Google MedASR 105M Conformer-CTC** | `sherpa-onnx` INT8 WASM + DeepFilterNet3 (~158 MB cached) | Trained on 5,000+ hrs of medical dictation; **~15× smaller** than Whisper Large-v3 (105M vs. 1.55B); paired with NRCeS fuzzy matching for Indian brands | ✅ **Selected & Deployed** |
+
+### 2. Published Medical Dictation WER *(Lower is Better)*
+
+| Clinical Domain | Whisper Large-v3 | MedASR (Greedy) | MedASR (w/ 6-gram LM) |
+| :--- | :---: | :---: | :---: |
+| **Radiology** | `25.3%` | **`5.4%`** | **`4.6%`** |
+| **Family Medicine** | `32.5%` | **`6.7%`** | **`5.8%`** |
+| **Internal Medicine** | `44.5%` | **`9.9%`** | **`8.7%`** |
+| **Eye Gaze (Public)** | `12.5%` | **`6.0%`** | **`5.2%`** *(−58% rel.)* |
+
+> [!NOTE]
+> **Citation & Honest Context:** Published numbers are from Google Health AI (*"MedASR: An Open-Source Model for High-Accuracy Medical Dictation"*, `arXiv:2605.16555`). These represent English physician dictation benchmarks (not 85 dB sirens); F2R runs **MedASR INT8 CTC** offline behind **DeepFilterNet3** + **NRCeS fuzzy matching** + mandatory closed-loop human confirmation.
 
 ---
 
-## Mentor Requirements & Evaluation Readiness Matrix
+## Complete Technology Stack
 
-| Requirement | How F2R Addresses It |
-| :--- | :--- |
-| **Lightweight Edge / Mobile App** | React 19 + TypeScript + Vite offline-first PWA with Workbox runtime caching and Capacitor `.apk`-ready architecture. |
-| **Harsh-Noise Voice Capture** | `"Hey Meddy"` wake-word + DeepFilterNet3 `AudioWorklet` denoising + on-device MedASR INT8 WASM inference. |
-| **Zero-Assumption Records & Indian Brands** | Blank-by-default unstated fields (`Not Recorded`), closed-loop confirmation, 10,429 NRCeS generics, `BrandMaster` index, Escape ID `0`, and 91 NFI dose-safety rules. |
-| **Industrial-Grade Security & Encryption** | Firebase Auth, `AES-256-GCM` (12-byte IV + 16-byte auth tag), privacy-locked Encrypted QR, HLC ordering, and deterministic `eventId` deduplication. |
-| **Historical Meds & Continuity** | Explicit `Not Recorded` baseline for unavailable history today; ABDM/ABHA hospital history pull mapped for Phase-2. |
-| **₹0-Hardware Hospital Handover** | Runs in any standard desktop/mobile browser—no proprietary receivers, dongles, or cloud AI subscriptions. |
-
-**Evaluation Alignment:** Built for high **Novelty** (3-channel zero-failure handover ladder + on-device Indian clinical codebook), **Functionality** (end-to-end live voice → safety check → 3-channel transfer → FHIR R4/PDF), **Feasibility** (runs in standard browsers with offline caching), **Scalability** (stateless client-side AI with zero per-call API cost), and **Viability** (designed for GVK EMRI / 108 ambulance fleets at **₹0 recurring cloud AI cost**).
+| Layer | Technologies & Simulations | What It Does & Why |
+| :--- | :--- | :--- |
+| **App Shell & Delivery** | React 19, TypeScript 6, Vite 8, Tailwind CSS, Workbox PWA, Cloudflare Pages *(Capacitor `.apk`-ready)* | Fast, installable offline-first web app; keeps `dist/` bundles under Cloudflare Pages' 25 MiB limit via Workbox runtime caching. |
+| **Voice & Siren Denoising** | `"Hey Meddy"` KWS (`@sherpaw/kws`), DeepFilterNet3 (`AudioWorklet`), Google MedASR INT8 ONNX (`sherpa-onnx` WASM) | Hands-free wake-word, neural siren suppression, and 100% on-device medical speech-to-text in Web Workers. |
+| **Clinical AI & Standards** | GLiNER INT8 (`onnxruntime-web`), NRCeS CDCI Codebook (`10,429` generics + `5.96 MB` BrandMaster), Fuzzy Match, `91` NFI Safety Rules | Extractive entity parsing with zero hallucination, Indian brand-to-generic resolution, Escape ID `0`, and safety-rule enforcement. |
+| **Offline Persistence & Audit** | IndexedDB (`Dexie.js`), Hybrid Logical Clocks (HLC), deterministic `eventId` & `captureGroupId` | Durable local-first clinical storage (`f2r-paramedic-db` + `f2r_nrces_db`) with causal ordering and duplicate-proof sync. |
+| **Compression & Security** | Codebook Numeric Tuples, Web Crypto `AES-256-GCM` (`12 B IV + 16 B tag`), `pako` DEFLATE, Firebase Auth (`browserLocalPersistence`) | Shrinks clinical records to `~176–196 B` sealed ciphertext with tamper detection and offline-safe authentication. |
+| **Handover & Simulation** | `ggwave-js` (VHF Audio Simulation), Encrypted Offline QR (`qrcode` / `html5-qrcode` / `jsQR`), Adaptive Network Sync | 3-path resilient handover ladder—including deterministic multi-frame `L1|C|` retry resilience over speaker-to-mic sound waves. |
+| **Hospital Output & Export** | Dark ED Monitor (`Accept & Reconcile`), `jsPDF` (1-Page IMIST-AMBO PDF), HL7 FHIR R4 / ABDM Bundle, Plain-Text Copy | Zero-hardware trauma-bay display with one-click printable handover forms and standards-compliant EHR exports. |
 
 ---
 
-## Repository Structure
+## Evaluator 2-Minute Live Test Guide
+
+> [!TIP]
+> **Fastest way to judge F2R:** Open **[vice-versa.pages.dev](https://vice-versa.pages.dev/)** in two tabs (or a phone + laptop) and walk through these 5 quick steps!
+
+1. **Sign In (or Demo Mode):** Authenticate with Google / Email & Password, or click **`Demo Paramedic`** and **`Demo ED Physician`** for zero-setup offline testing.
+2. **Voice + Indian Brand Test:** Say **`"Hey Meddy"`** (or tap the mic / quick example) and dictate: *"Gave Dolo 650 orally for high fever"* → watch it resolve to **Paracetamol 650 mg**, read back aloud, and require mandatory confirmation.
+3. **Offline Proof (DevTools):** Open Chrome DevTools → **Application → IndexedDB** (`f2r-paramedic-db` & `f2r_nrces_db`) and flip on **Airplane Mode / Offline** — logging and verification keep working seamlessly.
+4. **Multi-Channel Handover:** Scroll to **Section 3 (Patient Handover)**:
+   - Inspect the **`~176–196 B`** AES-256-GCM payload inside **Codebook → VHF Radio Transfer**, tap **Start Listening** in ED View, then click **`Transmit via VHF Radio`** to watch live multi-frame `ggwave` audio waves fill in **`Chunk 1/N ✓ ...`** pills.
+   - *(Or)* Test the standalone **Encrypted Offline QR** card — scan it with a normal phone camera first to confirm it's unreadable ciphertext, then decode it in ED via **Scan with Camera** or **Upload QR Image**.
+5. **ED Reconciliation & Export:** Click **`Accept & Reconcile`** on the dark ED monitor → export **`Handover Sheet (PDF)`** and **`EHR / ABDM Record (FHIR R4)`**.
+
+---
+
+## Local Setup & Repository Structure
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/rishika526/Vice-Versa.git
+cd Vice-Versa
+
+# 2. Install dependencies
+npm install
+
+# 3. Configure environment variables (see .env.example)
+cp .env.example .env.local
+# Required keys in .env.local:
+#   VITE_FIREBASE_API_KEY
+#   VITE_FIREBASE_AUTH_DOMAIN
+#   VITE_FIREBASE_PROJECT_ID
+#   VITE_FIREBASE_STORAGE_BUCKET
+#   VITE_FIREBASE_MESSAGING_SENDER_ID
+#   VITE_FIREBASE_APP_ID
+# Optional (for shared AES-256-GCM demo QR/Codebook sync across browsers):
+#   VITE_DEV_AES_KEY=<64-hex-char-key>
+
+# 4. Run development server (`npm run dev:https` for LAN mic/camera testing)
+npm run dev
+
+# 5. Run tests, lint & production build
+npm test
+npm run lint
+npm run build
+```
+
+<details>
+<summary><strong>📂 View Project Architecture & Folder Structure</strong></summary>
 
 ```text
-Vice Versa/
+Vice-Versa/
 ├── public/
-│   ├── data/brandIndex.json          # Pre-compiled NRCeS BrandMaster lookup index (5.96 MB)
+│   ├── data/brandIndex.json          # Pre-compiled NRCeS BrandMaster index (5.96 MB)
 │   ├── favicon.svg
 │   ├── pwa-192x192.png
 │   ├── pwa-512x512.png
@@ -108,47 +163,46 @@ Vice Versa/
 ├── src/
 │   ├── codebook/                     # NRCeS encoder, hydrator, bridge, dictionary, brandDb, tests
 │   ├── components/
-│   │   ├── AcousticHandoverPanel.tsx
-│   │   ├── AcousticRxPanel.tsx
-│   │   ├── AcousticTxPanel.tsx
+│   │   ├── AcousticRxPanel.tsx       # Unified ED VHF Radio & Codebook Receiver (+ Local Packet tab)
+│   │   ├── AcousticTxPanel.tsx       # Codebook → VHF Audio wave transmitter (multi-frame TX)
 │   │   ├── AuthScreen.tsx
-│   │   ├── CaptureTab.tsx
-│   │   ├── DraftClinicalNoteCard.tsx
-│   │   ├── EDQRScannerPanel.tsx
-│   │   ├── HandoverDocumentView.tsx
-│   │   ├── HospitalDashboard.tsx
+│   │   ├── CaptureTab.tsx            # Paramedic voice-to-chart capture workspace
+│   │   ├── DraftClinicalNoteCard.tsx # Closed-loop readback, safety ack & confirmation card
+│   │   ├── EDQRScannerPanel.tsx      # Camera scan + image upload Encrypted Offline QR receiver
+│   │   ├── HandoverDocumentView.tsx  # Full-width IMIST-AMBO handover document & PDF/Print view
+│   │   ├── HospitalDashboard.tsx     # Dark ED Monitor (full-width stacked receivers + board)
 │   │   ├── ParamedicPatientSections.tsx
 │   │   ├── PatientClinicalInfoTab.tsx
 │   │   ├── PatientQRModal.tsx
 │   │   ├── RunSheetTab.tsx
 │   │   ├── ScannedHandoverPage.tsx
 │   │   ├── SignInPage.tsx
-│   │   └── ThreeChannelTransferPanel.tsx
-│   ├── context/AuthContext.tsx
+│   │   └── ThreeChannelTransferPanel.tsx  # 2-card handover hub (Codebook→VHF + Standalone QR)
+│   ├── context/AuthContext.tsx       # Firebase Auth + offline Demo fail-safe
 │   ├── data/
 │   │   ├── indianDrugDictionary.ts
 │   │   └── nfiSafetyRules.ts         # 91 verified NFI dose-safety rules
 │   ├── lib/
-│   │   ├── acoustic/
-│   │   ├── __tests__/
-│   │   ├── acousticModem.ts          # ggwave-js acoustic modem wrapper
-│   │   ├── aesGcmFallback.ts         # AES-256-GCM encryption helpers
+│   │   ├── __tests__/                # Vitest suites (acoustic/Codebook roundtrip, QR, safety, HLC)
+│   │   ├── acousticModem.ts          # ggwave-js 48 kHz encoder/decoder (2.2s gap, 0.85 peak norm)
+│   │   ├── aesGcmFallback.ts
 │   │   ├── audioPipeline.ts
 │   │   ├── chain.ts
-│   │   ├── commandMatcher.ts         # Spoken confirm/cancel/repeat commands
+│   │   ├── commandMatcher.ts         # Spoken confirm / cancel / repeat commands
 │   │   ├── db.ts                     # Dexie.js IndexedDB (f2r-paramedic-db)
 │   │   ├── extract.ts
 │   │   ├── fhir.ts                   # HL7 FHIR R4 / ABDM bundle builder
-│   │   ├── firebase.ts               # Firebase Auth initialization
+│   │   ├── firebase.ts
 │   │   ├── handoverManager.ts
-│   │   ├── handoverReport.ts         # IMIST-AMBO PDF generator
+│   │   ├── handoverReport.ts         # jsPDF 1-page IMIST-AMBO generator
 │   │   ├── hlc.ts                    # Hybrid Logical Clock
 │   │   ├── internetTransfer.ts
 │   │   ├── kwsWakeWord.ts            # "Hey Meddy" wake-word controller
 │   │   ├── localReadback.ts
-│   │   ├── medasrStt.ts              # On-device MedASR INT8 ONNX controller
+│   │   ├── loraPacket.ts             # L1|C| deterministic multi-frame chunker & reassembler
+│   │   ├── medasrStt.ts              # On-device Google MedASR INT8 ONNX controller
 │   │   ├── ner.ts                    # GLiNER INT8 NER controller
-│   │   ├── noiseSuppression.ts       # DeepFilterNet3 AudioWorklet integration
+│   │   ├── noiseSuppression.ts       # DeepFilterNet3 AudioWorklet denoising
 │   │   ├── patientSectionParser.ts
 │   │   ├── qrHandover.ts             # DEFLATE + AES-256-GCM QR encoder/decoder
 │   │   └── safety.ts                 # NFI dose & allergy-lock verification
@@ -159,68 +213,39 @@ Vice Versa/
 │   ├── App.tsx
 │   └── main.tsx
 ├── scripts/generate-icons.js
-├── .env.example                      # Required VITE_FIREBASE_* placeholder variables
+├── .env.example                      # Firebase placeholder environment variables
 ├── package.json
 ├── tailwind.config.js
 ├── tsconfig.json
 └── vite.config.ts
 ```
 
----
-
-## Local Setup, Build & Testing
-
-### Prerequisites
-- Node.js 20+ and npm
-
-### Commands
-
-```bash
-# 1. Clone the repository
-git clone <repository-url>
-cd "Vice Versa"
-
-# 2. Install dependencies
-npm install
-
-# 3. Configure environment variables (placeholder values shown in .env.example)
-cp .env.example .env.local
-# Fill in VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN,
-# VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_STORAGE_BUCKET,
-# VITE_FIREBASE_MESSAGING_SENDER_ID, VITE_FIREBASE_APP_ID
-
-# 4. Run development server (or use `npm run dev:https` for LAN mic/camera testing)
-npm run dev
-
-# 5. Run unit tests (Vitest)
-npm test
-
-# 6. Lint & type-checked production build
-npm run lint
-npm run build
-```
-
-### Deployment (Cloudflare Pages)
-- **Build command:** `npm run build`
-- **Output directory:** `dist`
-- **Asset limit note:** Static bundles in `dist/` are kept under Cloudflare Pages' **25 MiB** per-file limit. Large on-device AI model assets (such as the ~158 MB MedASR INT8 archive) are fetched once at runtime and persisted locally via **Workbox `CacheFirst` runtime caching** for full offline use thereafter.
-
----
-
-## Honest Engineering Boundaries & Phase-2 Roadmap
-
-<details>
-<summary><strong>Implemented Today vs. Phase-2 Roadmap & Prototype Notes</strong></summary>
-
-- **Phase-2 Roadmap (Not Yet Shipped in Prototype):**
-  - Capacitor Android `.apk` native packaging for dedicated ambulance tablets.
-  - Physical ambulance VHF radio bridge (**Bell 202 AFSK / Direwolf** dispatch gateway).
-  - Per-vehicle **HKDF / asymmetric key rotation** and **IndexedDB at-rest encryption**.
-  - Live **ABDM / ABHA** hospital medication history pull.
-- **Honest Prototype Notes:**
-  - **One-time model download:** On-device MedASR requires an initial ~158 MB hash-checked download (cached offline in browser storage thereafter).
-  - **Denoising scope:** DeepFilterNet3 suppresses sirens, engine hum, and background music more effectively than overlapping nearby human speech.
-  - **Safety rule coverage:** The **91 NFI dose-safety rules** cover a verified high-priority subset, not the entire Indian Pharmacopoeia.
-  - **Evaluation targets:** WER (`<15%`), clinical entity F1 (`>0.90`), and extraction latency (`<500 ms`) are defined engineering evaluation targets rather than claimed field-trial outcomes.
-
 </details>
+
+---
+
+## Validation Targets & Phase-2 Roadmap
+
+> **Design Evaluation Targets** *(goals for controlled fleet validation, not claimed lab/field-trial results)*: **WER `< 15%`** · **Clinical Entity F1 `> 0.90`** · **Edge NER Latency `< 500 ms`**.
+
+| Pillar | Phase-2 Production & 108 Fleet Pilot Plan |
+| :--- | :--- |
+| **1. Real Ambulance VHF/UHF Radio Bridge** | Connect directly via **Bell 202 AFSK / AX.25** or **DMR + Direwolf** dispatch gateway. *(Honest note: ₹59,100 covers 2 example VHF radios only; real RF range awaits authorized radio-integrator field testing.)* |
+| **2. Native Android Fleet App** | Package as a **Capacitor `.apk`** with native `sherpa-onnx`, **Google Nearby Connections** at the ED ramp, **NFC tap-to-handover**, and Cell-ID fallback alerts. |
+| **3. Indian Multilingual Voice & Siren Benchmarks** | Fine-tune / evaluate across **Indian English, Hindi, Telugu, and Tamil** under real **85 dB siren** conditions, plus shift-start speaker diarization. |
+| **4. ABDM / ABHA, BLE Vitals & Enterprise Crypto** | Live **NHA sandbox M1–M3 HIU** history pulls, direct BLE vital-monitor ingestion, IndexedDB at-rest encryption, and per-ambulance **X25519 / HKDF** asymmetric envelope encryption. |
+
+---
+
+<div align="center">
+
+## Team Vice Versa
+
+**Virtusa Jatayu Season-6**
+
+| Penumetcha Rishika | Sivapuram Laxmi Sahya | Venkata Yashaswini CH | Jayadeep Varma | Sriram Raj P |
+| :---: | :---: | :---: | :---: | :---: |
+
+*Built with care for the paramedics working in the back of the ambulance—where every second, every milligram, and every byte matters.* 🚑💙
+
+</div>
